@@ -1076,6 +1076,7 @@ async function loadFinData(ym) {
   if (sub) sub.textContent = capitalize(fmtYM(ym));
   populateMonthSelect(ym);
 
+  finIgnoreEdits = true;
   try {
     const m = await api('/api/fin/' + encodeURIComponent(ym));
     finTotalsCache = Array.isArray(m.totals) ? m.totals : [];
@@ -1087,6 +1088,8 @@ async function loadFinData(ym) {
     }
     finTotalsCache = [];
     if (finTable) finTable.setData([]);
+  } finally {
+    finIgnoreEdits = false;
   }
   updateFinTotals(finTotalsCache);
   setFinDirty(false);
@@ -1106,7 +1109,10 @@ function sumFormatter(cell) {
   return `<strong class="${cls}">${fmtBRL(v)}</strong>`;
 }
 
+let finIgnoreEdits = false;
+
 function onCellEdited(cell) {
+  if (finIgnoreEdits) return;
   markFinDirty();
   updateFinTotals();
   saveFinMonth(); // Auto-save
@@ -1181,8 +1187,6 @@ function updateFinTotals(customTotals = finTotalsCache) {
 
 async function saveFinMonth() {
   if (!finTable) return;
-  const btn = $('#fin-save');
-  btn.disabled = true;
   try {
     const rows = finTable.getData().map(r => ({
       id: r.id,
@@ -1190,19 +1194,20 @@ async function saveFinMonth() {
       kind: r.kind,
       value: Number(r.value) || 0,
     }));
+    console.log('[FIN] Saving:', rows, 'totals:', finTotalsCache);
     const saved = await api('/api/fin/' + encodeURIComponent(finCurrentYM), {
       method: 'PUT',
       body: { rows, totals: finTotalsCache },
     });
+    console.log('[FIN] Saved response:', saved);
     finTotalsCache = Array.isArray(saved.totals) ? saved.totals : finTotalsCache;
     setFinDirty(false);
     toast('Consolidado salvo');
     await loadFinMonths();
     await loadFinData(finCurrentYM);
   } catch (err) {
+    console.error('[FIN] Save error:', err);
     toast(err.message);
-  } finally {
-    btn.disabled = false;
   }
 }
 
