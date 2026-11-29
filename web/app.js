@@ -340,7 +340,6 @@ function renderGantt() {
   if (state.date === todayStr()) {
     const now = new Date();
     const pct = ((now.getHours() * 60 + now.getMinutes()) / 1440) * 100;
-    console.log("DEBUG renderGantt now pct:", pct, "time:", now.getHours() * 60 + now.getMinutes());
     html += `<div class="now" style="left:${pct.toFixed(4)}%"></div>`;
   }
 
