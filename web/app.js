@@ -340,6 +340,7 @@ function renderGantt() {
   if (state.date === todayStr()) {
     const now = new Date();
     const pct = ((now.getHours() * 60 + now.getMinutes()) / 1440) * 100;
+    console.log("DEBUG renderGantt now pct:", pct, "time:", now.getHours() * 60 + now.getMinutes());
     html += `<div class="now" style="left:${pct.toFixed(4)}%"></div>`;
   }
 
@@ -756,8 +757,11 @@ function bindGlobal() {
     const lane = e.target.closest('.lane');
     if (!lane || lane.dataset.create !== '1') return;
     const rect = lane.getBoundingClientRect();
-    const x = Math.min(rect.width, Math.max(0, e.clientX - rect.left));
-    let mins = Math.round(((x / rect.width) * 1440) / 15) * 15;
+    const gantt = $('#gantt');
+    const clickX = e.clientX - rect.left + gantt.scrollLeft;
+    const totalWidth = lane.scrollWidth || rect.width;
+    const x = Math.min(totalWidth, Math.max(0, clickX));
+    let mins = Math.round(((x / totalWidth) * 1440) / 15) * 15;
     mins = Math.min(mins, 23 * 60 + 45);
     openEventModal(null, {
       category: lane.dataset.cat === 'casal' ? 'casal' : 'individual',
@@ -831,6 +835,16 @@ function parseYM(ym) {
 
 function fmtYM(ym) {
   return new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(parseYM(ym));
+}
+
+function fmtFinDate(dateStr) {
+  if (!dateStr) return '—';
+  const d = parseDate(dateStr);
+  if (Number.isNaN(d.getTime())) return esc(dateStr);
+  const dayNum = String(d.getDate()).padStart(2, '0');
+  const weekdays = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+  const wd = weekdays[d.getDay()] || '';
+  return `${dayNum} ${wd}`;
 }
 
 function ymNow() {
@@ -925,6 +939,15 @@ async function openFinModal(ym = null) {
         <span>Clique em <em>Nova linha</em> ou dê um duplo-clique na tabela para começar.</span>
       </div>`,
     columns: [
+      {
+        title: 'Data',
+        field: 'date',
+        width: 80,
+        formatter: (cell) => fmtFinDate(cell.getValue()),
+        sorter: 'string',
+        headerFilter: false,
+        cellEdited: onCellEdited,
+      },
       {
         title: 'Descrição',
         field: 'label',
@@ -1378,20 +1401,31 @@ function openFinRowModal(rowData = null, isEdit = false) {
   const form = $('#fin-row-form', modal);
   const errEl = $('.form-error', modal);
 
+  const defaultRowDate = () => {
+    const cur = ymNow();
+    if (finCurrentYM === cur) return todayStr();
+    return finCurrentYM + '-01';
+  };
+
   if (rowData) {
+    $('#fin-row-date', modal).value = rowData.date || defaultRowDate();
     $('#fin-row-label', modal).value = rowData.label || '';
     $('#fin-row-kind', modal).value = rowData.kind || '';
     $('#fin-row-value', modal).value = rowData.value !== undefined ? rowData.value : '';
     form.dataset.id = rowData.id || '';
+  } else {
+    $('#fin-row-date', modal).value = defaultRowDate();
   }
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     errEl.hidden = true;
     const fd = new FormData(form);
+    const date = String(fd.get('date') || '').trim();
     const label = fd.get('label').trim();
     const kind = fd.get('kind').trim();
     const value = Number(fd.get('value'));
+    if (!date) return showErr('Informe a data.');
     if (!label) return showErr('Informe a descrição.');
     if (Number.isNaN(value)) return showErr('Informe um valor válido.');
 
@@ -1402,6 +1436,7 @@ function openFinRowModal(rowData = null, isEdit = false) {
       // adiciona/atualiza na tabela local
       const row = {
         id: form.dataset.id || newID(),
+        date,
         label,
         kind,
         value,
