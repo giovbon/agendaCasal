@@ -34,7 +34,11 @@ func main() {
 		log.Fatalf("erro ao iniciar a autenticação: %v", err)
 	}
 
-	app := &App{store: st, auth: auth}
+	app := &App{
+		store:        st,
+		auth:         auth,
+		loginLimiter: newRateLimiter(5, time.Minute), // 5 req/min por IP
+	}
 	mux := http.NewServeMux()
 	app.routes(mux)
 
@@ -47,9 +51,12 @@ func main() {
 	log.Printf("Nossa Agenda rodando em http://localhost:%s", port)
 	log.Printf("dados em ./%s/agenda.json", dataDir)
 
+	// Chain: securityHeaders -> logRequests -> mux
+	handler := securityHeaders(logRequests(mux))
+
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           logRequests(mux),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -83,6 +90,19 @@ type statusRecorder struct {
 func (s *statusRecorder) WriteHeader(code int) {
 	s.status = code
 	s.ResponseWriter.WriteHeader(code)
+}
+
+// securityHeaders adiciona headers de segurança em todas as respostas
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'")
+		// HSTS só faz sentido em HTTPS, mas não custa enviar (browser ignora em HTTP)
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func logRequests(next http.Handler) http.Handler {

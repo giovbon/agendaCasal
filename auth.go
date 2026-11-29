@@ -97,17 +97,22 @@ func (a *Auth) sign(payload string) []byte {
 	return mac.Sum(nil)
 }
 
-func (a *Auth) issue(w http.ResponseWriter, userID string) {
+func (a *Auth) issue(w http.ResponseWriter, r *http.Request, userID string) {
 	exp := time.Now().Add(sessionTTL).Unix()
 	payload := userID + "|" + strconv.FormatInt(exp, 10)
 	value := base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." +
 		base64.RawURLEncoding.EncodeToString(a.sign(payload))
+
+	// Secure=true quando vier via HTTPS (Cloudflare envia X-Forwarded-Proto)
+	secure := r != nil && r.Header.Get("X-Forwarded-Proto") == "https"
+
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    value,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
 }

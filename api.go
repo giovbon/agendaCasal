@@ -8,13 +8,81 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
 
+// ---------- rate limiter simples (in-memory) ----------
+
+type rateLimiter struct {
+	mu       sync.Mutex
+	buckets  map[string]*tokenBucket
+	rate     int           // requisições permitidas por janela
+	window   time.Duration // janela de tempo
+}
+
+type tokenBucket struct {
+	tokens     int
+	lastRefill time.Time
+}
+
+func newRateLimiter(rate int, window time.Duration) *rateLimiter {
+	return &rateLimiter{
+		buckets: make(map[string]*tokenBucket),
+		rate:    rate,
+		window:  window,
+	}
+}
+
+func (rl *rateLimiter) allow(key string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	now := time.Now()
+	b, ok := rl.buckets[key]
+	if !ok {
+		b = &tokenBucket{tokens: rl.rate, lastRefill: now}
+		rl.buckets[key] = b
+	}
+
+	// refill
+	elapsed := now.Sub(b.lastRefill)
+	if elapsed >= rl.window {
+		b.tokens = rl.rate
+		b.lastRefill = now
+	} else {
+		// refill proporcional
+		refill := int(float64(rl.rate) * elapsed.Seconds() / rl.window.Seconds())
+		if refill > 0 {
+			b.tokens = min(b.tokens+refill, rl.rate)
+			b.lastRefill = now
+		}
+	}
+
+	if b.tokens > 0 {
+		b.tokens--
+		return true
+	}
+	return false
+}
+
+// limpeza periódica de buckets velhos (opcional, evita memory leak em long-running)
+func (rl *rateLimiter) cleanup() {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	now := time.Now()
+	for k, b := range rl.buckets {
+		if now.Sub(b.lastRefill) > rl.window*2 {
+			delete(rl.buckets, k)
+		}
+	}
+}
+
 type App struct {
-	store *Store
-	auth  *Auth
+	store      *Store
+	auth       *Auth
+	loginLimiter *rateLimiter
 }
 
 type userDTO struct {
@@ -220,11 +288,18 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	a.auth.issue(w, users[0].ID)
+	a.auth.issue(w, r, users[0].ID)
 	a.writeMe(w, http.StatusCreated, users[0])
 }
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
+	// Rate limit: 5 tentativas por minuto por IP
+	ip := getClientIP(r)
+	if a.loginLimiter != nil && !a.loginLimiter.allow("login:"+ip) {
+		writeErr(w, http.StatusTooManyRequests, "muitas tentativas de login, aguarde um minuto")
+		return
+	}
+
 	var in struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -240,8 +315,27 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "usuário ou senha incorretos")
 		return
 	}
-	a.auth.issue(w, u.ID)
+	a.auth.issue(w, r, u.ID)
 	a.writeMe(w, http.StatusOK, u)
+}
+
+// getClientIP extrai o IP real considerando proxy (Cloudflare)
+func getClientIP(r *http.Request) string {
+	// Cloudflare envia o IP real neste header
+	if cfIP := r.Header.Get("CF-Connecting-IP"); cfIP != "" {
+		return cfIP
+	}
+	// Fallback para X-Forwarded-For (pega o primeiro)
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		return strings.TrimSpace(parts[0])
+	}
+	// Fallback para RemoteAddr
+	ip := r.RemoteAddr
+	if idx := strings.LastIndex(ip, ":"); idx != -1 {
+		ip = ip[:idx]
+	}
+	return ip
 }
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {

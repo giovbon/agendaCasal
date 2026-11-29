@@ -1,0 +1,13 @@
+services:
+  agenda:
+    image: giovbon/agenda-casal:latest
+    container_name: agenda-casal
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PORT=8080
+      - DATA_DIR=/app/data
+    # Se quiser fixar versão, troque a tag acima, ex.: giovbon/agenda-casal:v1.2.3
