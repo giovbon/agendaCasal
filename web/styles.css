@@ -364,10 +364,10 @@ body {
 /* ---------- gantt ---------- */
 
 .gantt-card { padding: 18px 18px 16px; }
-.gantt { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.gantt { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; position: relative; }
 .gantt::-webkit-scrollbar { height: 8px; }
 .gantt::-webkit-scrollbar-thumb { background: var(--line); border-radius: 99px; }
-.gantt-inner { min-width: 100%; }
+.gantt-inner { min-width: 100%; position: relative; }
 
 .ruler {
   position: relative;
@@ -747,6 +747,8 @@ body {
   justify-content: space-between;
   gap: 16px;
   padding: 20px 28px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg);
 }
 .fin-head-title { display: flex; align-items: center; gap: 13px; min-width: 0; }
 .fin-badge {
