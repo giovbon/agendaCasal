@@ -746,25 +746,16 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 20px 28px 14px;
+  padding: 8px 16px 6px;
   border-bottom: 1px solid var(--line-soft);
   background: var(--bg);
 }
 .fin-head-title { display: flex; align-items: center; gap: 13px; min-width: 0; }
-.fin-badge {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  flex: none;
-  border-radius: 13px;
-  background: var(--c0s);
-  color: var(--c0);
-}
-.fin-badge svg { width: 22px; height: 22px; }
-.fin-head h2 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.02em; }
-.fin-head .modal-sub { margin-top: 2px; font-size: 13px; }
-.fin-head-actions { display: flex; align-items: center; gap: 14px; }
+.fin-head-title h2 { margin: 0; font-size: 15px; letter-spacing: -.02em; color: var(--text); }
+.fin-head .modal-sub { margin: 0; font-size: 11px; }
+.fin-actions { display: flex; align-items: center; gap: 6px; }
+.fin-actions .btn { height: 30px; padding: 0 10px; font-size: 12px; }
+.fin-actions .btn-primary { height: 30px; font-size: 12px; }
 .fin-dirty {
   display: inline-flex;
   align-items: center;
@@ -790,7 +781,7 @@ body {
   justify-content: space-between;
   gap: 12px 16px;
   flex-wrap: wrap;
-  padding: 0 28px 14px;
+  padding: 6px 16px 6px;
   border-bottom: 1px solid var(--line-soft);
 }
 .fin-month-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1027,12 +1018,12 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 12px 28px;
-  margin-top: 14px;
+  padding: 8px 16px;
+  margin-top: 8px;
   border-top: 1px solid var(--line-soft);
-  background: var(--surface);
+  background: var(--bg);
 }
 .fin-foot-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .fin-foot-hint { font-size: 12px; color: var(--faint); }
