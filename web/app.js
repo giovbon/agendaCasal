@@ -1194,19 +1194,16 @@ async function saveFinMonth() {
       kind: r.kind,
       value: Number(r.value) || 0,
     }));
-    console.log('[FIN] Saving:', rows, 'totals:', finTotalsCache);
     const saved = await api('/api/fin/' + encodeURIComponent(finCurrentYM), {
       method: 'PUT',
       body: { rows, totals: finTotalsCache },
     });
-    console.log('[FIN] Saved response:', saved);
     finTotalsCache = Array.isArray(saved.totals) ? saved.totals : finTotalsCache;
     setFinDirty(false);
     toast('Consolidado salvo');
     await loadFinMonths();
     await loadFinData(finCurrentYM);
   } catch (err) {
-    console.error('[FIN] Save error:', err);
     toast(err.message);
   }
 }
