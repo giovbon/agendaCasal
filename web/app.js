@@ -443,13 +443,6 @@ function openEventModal(ev, preset = {}) {
           <input id="ev-end" type="time" name="end" step="300" value="${e.end}" ${canEdit ? '' : 'disabled'} required>
         </div>
       </div>
-      <div class="field">
-        <label>Categoria</label>
-        <div class="seg" role="group" aria-label="Categoria">
-          <button type="button" class="seg-btn ${e.category === 'individual' ? 'on' : ''}" data-cat="individual" ${canEdit ? '' : 'disabled'}>${e.category === 'individual' && e.userId !== state.me.id ? 'Individual' : 'Meu'}</button>
-          <button type="button" class="seg-btn ${e.category === 'casal' ? 'on' : ''}" data-cat="casal" ${canEdit ? '' : 'disabled'}>Casal</button>
-        </div>
-      </div>
       ${canEdit ? '' : `<p class="notice">Este é um evento individual de ${esc(owner ? owner.name : 'outra pessoa')}. Você pode ver, mas não alterar.</p>`}
       <p class="form-error" hidden></p>
       <div class="modal-foot">
@@ -464,14 +457,7 @@ function openEventModal(ev, preset = {}) {
   const { modal, close } = openModal(inner);
   const form = $('form', modal);
   const errEl = $('.form-error', modal);
-  let category = e.category;
-
-  $$('.seg-btn', modal).forEach((b) => {
-    b.addEventListener('click', () => {
-      category = b.dataset.cat;
-      $$('.seg-btn', modal).forEach((x) => x.classList.toggle('on', x === b));
-    });
-  });
+  // category vem do preset (lane clicada) - não há mais seletor no modal
 
   const showError = (msg) => {
     errEl.textContent = msg;
@@ -487,7 +473,7 @@ function openEventModal(ev, preset = {}) {
       name: String(fd.get('name') || '').trim(),
       start: fd.get('start'),
       end: fd.get('end'),
-      category,
+      category: e.category,
     };
     if (!payload.name) return showError('Informe o nome do evento.');
     if (!payload.start || !payload.end) return showError('Informe o início e o fim.');
