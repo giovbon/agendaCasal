@@ -637,6 +637,7 @@ func (a *App) handleFinCreate(w http.ResponseWriter, r *http.Request) {
 			idMap[r.ID] = nid
 			m.Rows = append(m.Rows, FinRow{
 				ID:    nid,
+				Date:  r.Date,
 				Label: r.Label,
 				Kind:  r.Kind,
 				Value: r.Value,
@@ -692,6 +693,10 @@ func (a *App) handleFinSave(w http.ResponseWriter, r *http.Request) {
 			id = newID()
 		}
 		validIDs[id] = true
+		date := strings.TrimSpace(fr.Date)
+		if date == "" {
+			date = ym + "-01"
+		}
 		label := strings.TrimSpace(fr.Label)
 		kind := strings.TrimSpace(fr.Kind)
 		val := fr.Value
@@ -700,6 +705,7 @@ func (a *App) handleFinSave(w http.ResponseWriter, r *http.Request) {
 		}
 		rows = append(rows, FinRow{
 			ID:    id,
+			Date:  date,
 			Label: label,
 			Kind:  kind,
 			Value: val,

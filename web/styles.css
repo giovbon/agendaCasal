@@ -840,14 +840,24 @@ body {
   font-size: 13.5px;
 }
 .fin-table-wrap .tabulator-header {
-  background: #1a1a1a;
-  border-bottom: 1px solid #333;
-  color: #a0a0a0;
+  background: #1a1a1a !important;
+  border-bottom: 1px solid #333 !important;
+  color: #a0a0a0 !important;
   font-weight: 600;
 }
 .fin-table-wrap .tabulator-col {
-  background: #1a1a1a;
-  border-right: 1px solid #333;
+  background: #1a1a1a !important;
+  border-right: 1px solid #333 !important;
+}
+.fin-table-wrap .tabulator-footer {
+  background: #1a1a1a !important;
+  border-top: 1px solid #333 !important;
+  color: #a0a0a0 !important;
+}
+.fin-table-wrap .tabulator-footer .tabulator-calcs-holder {
+  background: #1a1a1a !important;
+  border-bottom: 1px solid #333 !important;
+  border-top: 1px solid #333 !important;
 }
 .fin-table-wrap .tabulator-row {
   background: #0a0a0a !important;

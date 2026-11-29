@@ -37,6 +37,7 @@ type Event struct {
 // FinRow é um lançamento de um consolidado mensal.
 type FinRow struct {
 	ID    string  `json:"id"`
+	Date  string  `json:"date"`  // YYYY-MM-DD
 	Label string  `json:"label"`
 	Kind  string  `json:"kind"`  // categoria livre (ex.: conta, cartão, entrada)
 	Value float64 `json:"value"` // pode ser negativo
