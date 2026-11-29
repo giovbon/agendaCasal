@@ -889,9 +889,23 @@ body {
 }
 
 /* Estilos para células editáveis */
-.fin-table-wrap .tabulator-cell.tabulator-editing {
-  padding: 2px;
-  background: var(--surface);
+.fin-table-wrap .tabulator-cell {
+  padding: 4px 8px !important;
+  border-right: 1px solid #202020;
+  vertical-align: middle;
+  color: #e0e0e0;
+  height: 32px !important;
+}
+.fin-table-wrap .tabulator-row {
+  background: #0a0a0a !important;
+  border-bottom: 1px solid #202020;
+  min-height: 32px !important;
+}
+.fin-table-wrap .tabulator-header .tabulator-col {
+  padding: 4px 6px !important;
+}
+.fin-table-wrap .tabulator-header .tabulator-col-content {
+  padding: 4px 6px !important;
 }
 .fin-table-wrap .tabulator-cell input.tabulator-editor {
   width: 100%;
