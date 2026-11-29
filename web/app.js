@@ -12,7 +12,10 @@ const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const toMin = (t) => {
-  const [h, m] = String(t).split(':').map(Number);
+  if (!t) return 0;
+  const parts = String(t).split(':');
+  const h = Number(parts[0]) || 0;
+  const m = Number(parts[1]) || 0;
   return h * 60 + m;
 };
 const fromMin = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
