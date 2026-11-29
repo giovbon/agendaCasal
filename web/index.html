@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f7f6f4">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050505">
 <title>Nossa Agenda</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23f7f6f4'/%3E%3Ccircle cx='12' cy='16' r='4.5' fill='%234c66e8'/%3E%3Ccircle cx='20' cy='16' r='4.5' fill='%23d8568c' fill-opacity='.85'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/styles.css">
@@ -128,50 +128,72 @@
 <div id="modals"></div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<!-- Modal de Finanças (template, preenchido via JS) -->
+<!-- Modal de Finanças em tela cheia (template, preenchido via JS) -->
 <div id="fin-modal-template" hidden>
-  <div class="modal-head">
-    <div>
-      <h2>Consolidado Financeiro</h2>
-      <p class="modal-sub" id="fin-modal-sub">Mês selecionado</p>
+  <header class="fin-head">
+    <div class="fin-head-title">
+      <span class="fin-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"></rect><path d="M10 8h4M10 12h7M10 16h5"></path></svg>
+      </span>
+      <div>
+        <h2>Consolidado Financeiro</h2>
+        <p class="modal-sub" id="fin-modal-sub">Mês selecionado</p>
+      </div>
     </div>
-    <button type="button" class="btn-icon" data-close aria-label="Fechar">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
-    </button>
-  </div>
+    <div class="fin-head-actions">
+      <span class="fin-dirty" id="fin-dirty" hidden>Alterações não salvas</span>
+      <button type="button" class="btn-icon" data-close aria-label="Fechar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+      </button>
+    </div>
+  </header>
+
   <div class="fin-toolbar">
     <div class="fin-month-nav">
       <button class="btn-icon" data-nav="-1" aria-label="Mês anterior">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg>
       </button>
-      <select id="fin-month-select"></select>
+      <select id="fin-month-select" aria-label="Mês do consolidado"></select>
       <button class="btn-icon" data-nav="1" aria-label="Próximo mês">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"></path></svg>
       </button>
     </div>
     <div class="fin-actions">
+      <button class="btn" id="fin-new-month">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"></rect><path d="M8 2v4M16 2v4M3 10h18"></path></svg>
+        Novo mês
+      </button>
+      <button class="btn" id="fin-copy-month">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg>
+        <span class="fin-long">Copiar de outro mês</span>
+        <span class="fin-short">Copiar</span>
+      </button>
+      <button class="btn btn-ghost-danger" id="fin-delete-month">Excluir mês</button>
       <button class="btn btn-primary" id="fin-add-row">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
         Nova linha
       </button>
-      <button class="btn" id="fin-new-month">Novo mês</button>
-      <button class="btn" id="fin-copy-month">Copiar mês anterior</button>
-      <button class="btn btn-ghost-danger" id="fin-delete-month">Excluir mês</button>
     </div>
   </div>
-  <div class="fin-table-wrap">
-    <div id="fin-table"></div>
-  </div>
-  <div class="fin-totals" id="fin-totals"></div>
-  <div class="modal-foot">
-    <div class="foot-left">
-      <button type="button" class="btn btn-ghost-danger" id="fin-add-total">Nova soma personalizada</button>
+
+  <div class="fin-body">
+    <div class="fin-table-wrap">
+      <div id="fin-table"></div>
     </div>
-    <div class="foot-right">
+    <div class="fin-totals" id="fin-totals"></div>
+  </div>
+
+  <footer class="fin-foot">
+    <button type="button" class="btn btn-dashed" id="fin-add-total">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+      Nova soma personalizada
+    </button>
+    <div class="fin-foot-right">
+      <span class="fin-foot-hint">Duplo-clique para editar · Delete remove as linhas selecionadas</span>
       <button type="button" class="btn" data-close>Fechar</button>
       <button type="button" class="btn btn-primary" id="fin-save">Salvar</button>
     </div>
-  </div>
+  </footer>
 </div>
 
 <!-- Template para adicionar/editar linha -->

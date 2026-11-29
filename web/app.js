@@ -356,30 +356,40 @@ function renderGantt() {
    ============================================================ */
 
 let closeCurrent = null;
+const modalStack = [];
 
-function openModal(inner, cls = '') {
-  closeModal();
+function openModal(inner, cls = '', opts = {}) {
+  if (!opts.stack) closeModal();
+
   const overlay = document.createElement('div');
-  overlay.className = 'overlay';
+  overlay.className = 'overlay' + (opts.overlayClass ? ` ${opts.overlayClass}` : '');
   overlay.innerHTML = `<div class="modal ${cls}" role="dialog" aria-modal="true">${inner}</div>`;
   $('#modals').appendChild(overlay);
   requestAnimationFrame(() => overlay.classList.add('in'));
 
-  const close = () => {
+  let closed = false;
+  const close = (force = false) => {
+    if (closed) return;
+    if (!force && typeof opts.beforeClose === 'function' && opts.beforeClose() === false) return;
+    closed = true;
+    if (typeof opts.onClose === 'function') opts.onClose();
     overlay.classList.remove('in');
     setTimeout(() => overlay.remove(), 170);
-    if (closeCurrent === close) closeCurrent = null;
+    const i = modalStack.indexOf(close);
+    if (i >= 0) modalStack.splice(i, 1);
+    closeCurrent = modalStack.length ? modalStack[modalStack.length - 1] : null;
   };
   overlay.addEventListener('mousedown', (e) => {
     if (e.target === overlay) close();
   });
-  overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+  overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => close()));
+  modalStack.push(close);
   closeCurrent = close;
   return { overlay, modal: overlay.firstElementChild, close };
 }
 
 function closeModal() {
-  if (closeCurrent) closeCurrent();
+  while (modalStack.length) modalStack[modalStack.length - 1](true);
 }
 
 function defaultStart() {
@@ -724,7 +734,7 @@ function bindGlobal() {
   $('#btn-today').addEventListener('click', () => loadDay(todayStr()));
   $('#btn-calendar').addEventListener('click', openCalendar);
   $('#btn-new').addEventListener('click', () => openEventModal(null, {}));
-  $('#btn-fin').addEventListener('click', openFinModal);
+  $('#btn-fin').addEventListener('click', () => openFinModal());
   $('#btn-settings').addEventListener('click', openAccount);
   $('#btn-logout').addEventListener('click', async () => {
     await api('/api/logout', { method: 'POST' });
@@ -797,6 +807,10 @@ function bindGlobal() {
 let finTable = null;
 let finCurrentYM = null;
 let finMonthsCache = [];
+let finTotalsCache = [];
+let finDirty = false;
+
+const FIN_KINDS = ['conta', 'cartão', 'entrada', 'investimento', 'outros'];
 
 function fmtBRL(v) {
   const n = Number(v);
@@ -807,22 +821,34 @@ function fmtBRL(v) {
   return (neg ? '-' : '') + s.replace(',', 'X').replace('.', ',').replace('X', '.');
 }
 
+function parseYM(ym) {
+  const [y, m] = String(ym).split('-').map(Number);
+  return new Date(y, m - 1, 1);
+}
+
 function fmtYM(ym) {
-  const [y, m] = ym.split('-').map(Number);
-  return new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date(y, m - 1));
+  return new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(parseYM(ym));
+}
+
+function ymNow() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
 }
 
 function monthOptions(selected) {
   const now = new Date();
-  const curYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  let html = '';
+  const months = new Set();
   for (let i = 0; i < 24; i++) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const label = fmtYM(ym);
-    html += `<option value="${ym}" ${ym === selected ? 'selected' : ''}>${label}</option>`;
+    months.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
   }
-  return html;
+  // inclui meses já criados (passados, futuros ou fora da janela de 24 meses)
+  finMonthsCache.forEach(m => { if (m && m.ym) months.add(m.ym); });
+  if (selected) months.add(selected);
+  return Array.from(months)
+    .sort((a, b) => b.localeCompare(a))
+    .map(ym => `<option value="${ym}" ${ym === selected ? 'selected' : ''}>${capitalize(fmtYM(ym))}</option>`)
+    .join('');
 }
 
 async function loadFinMonths() {
@@ -840,63 +866,82 @@ function populateMonthSelect(selected) {
   sel.innerHTML = monthOptions(selected);
 }
 
+function setFinDirty(v) {
+  finDirty = !!v;
+  const el = $('#fin-dirty');
+  if (el) el.hidden = !finDirty;
+}
+
+const markFinDirty = () => setFinDirty(true);
+
+function confirmDiscardFin() {
+  if (!finDirty) return true;
+  return confirm('Há alterações não salvas neste mês. Descartar?');
+}
+
 async function openFinModal(ym = null) {
+  // protege contra receber um MouseEvent (ex.: listener passando o evento como 1º argumento)
+  if (typeof ym !== 'string') ym = null;
   await loadFinMonths();
 
   if (!ym) {
     // usa o mês atual se existir, senão o mais recente
-    const now = new Date();
-    const curYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    ym = finMonthsCache.find(m => m.ym === curYM) ? curYM : (finMonthsCache[0]?.ym || curYM);
+    const cur = ymNow();
+    ym = finMonthsCache.some(m => m.ym === cur) ? cur : (finMonthsCache[0]?.ym || cur);
   }
 
   finCurrentYM = ym;
+  finTotalsCache = [];
 
-  const template = $('#fin-modal-template');
-  const inner = template.innerHTML;
+  const { modal } = openModal($('#fin-modal-template').innerHTML, 'fin-modal', {
+    overlayClass: 'fin-overlay',
+    onClose: () => {
+      document.removeEventListener('keydown', onFinKeydown);
+      if (finTable) {
+        try { finTable.destroy(); } catch (err) { /* tabela já destruída */ }
+        finTable = null;
+      }
+      finDirty = false;
+    },
+    beforeClose: () => !finDirty || confirm('Há alterações não salvas neste mês. Descartar?'),
+  });
 
-  const { modal, close } = openModal(inner, 'fin-modal');
-  const titleSub = $('#fin-modal-sub', modal);
-  titleSub.textContent = fmtYM(finCurrentYM);
-
+  $('#fin-modal-sub', modal).textContent = capitalize(fmtYM(finCurrentYM));
   populateMonthSelect(finCurrentYM);
 
-  // --- Tabulator ---
-  const container = $('#fin-table', modal);
-  finTable = new Tabulator(container, {
+  finTable = new Tabulator($('#fin-table', modal), {
     height: '100%',
     layout: 'fitColumns',
-    movableColumns: false,
-    selectable: true,
-    selectableRange: true, // permite seleção de intervalo (Ctrl+clique, Shift+clique)
-    selectableRangeColumns: false,
-    selectableRangeRows: false,
-    placeholder: 'Nenhum lançamento. Clique em "Nova linha" ou duplo-clique na tabela.',
+    index: 'id',
+    movableColumns: true,
+    selectableRows: true,
+    responsiveLayout: 'hide',
+    addRowPos: 'bottom',
+    placeholder: `<div class="fin-empty">
+        <strong>Nenhum lançamento neste mês</strong>
+        <span>Clique em <em>Nova linha</em> ou dê um duplo-clique na tabela para começar.</span>
+      </div>`,
     columns: [
       {
         title: 'Descrição',
         field: 'label',
         editor: 'input',
         headerFilter: 'input',
-        headerFilterPlaceholder: 'Filtrar...',
-        minWidth: 200,
+        headerFilterPlaceholder: 'Filtrar descrição…',
+        minWidth: 120,
+        widthGrow: 4,
         cellEdited: onCellEdited,
       },
       {
         title: 'Categoria',
         field: 'kind',
         editor: 'list',
-        editorParams: {
-          values: ['conta', 'cartão', 'entrada', 'investimento', 'outros'],
-          autocomplete: true,
-          freetext: true,
-        },
-        headerFilter: 'list',
-        headerFilterParams: {
-          values: ['conta', 'cartão', 'entrada', 'investimento', 'outros'],
-          autocomplete: true,
-        },
-        width: 140,
+        editorParams: { values: FIN_KINDS, autocomplete: true, freetext: true, clearable: true },
+        headerFilter: 'input',
+        headerFilterPlaceholder: 'Filtrar categoria…',
+        width: 150,
+        responsive: 2,
+        formatter: kindFormatter,
         cellEdited: onCellEdited,
       },
       {
@@ -906,23 +951,25 @@ async function openFinModal(ym = null) {
         formatter: valueFormatter,
         editor: 'number',
         editorParams: { step: 0.01 },
-        width: 140,
+        width: 132,
         cellEdited: onCellEdited,
         bottomCalc: 'sum',
         bottomCalcFormatter: sumFormatter,
-        bottomCalcFormatterParams: { row: { kind: 'total' } },
+      },
+      {
+        title: '',
+        field: 'actions',
+        headerSort: false,
+        headerFilter: false,
+        hozAlign: 'center',
+        width: 92,
+        resizable: false,
+        formatter: actionsFormatter,
+        cellClick: onFinRowAction,
       },
     ],
-    rowFormatter: rowFormatter,
-    rowClick: (e, row) => {
-      // abre edição da linha no modo form se quiser
-    },
-    rowDblClick: (e, row) => {
-      openFinRowModal(row.getData(), true);
-    },
-    dataLoaded: () => {
-      updateFinTotals();
-    },
+    rowDblClick: (e, row) => openFinRowModal(row.getData(), true),
+    dataLoaded: () => updateFinTotals(),
   });
 
   // carrega dados do mês
@@ -930,14 +977,16 @@ async function openFinModal(ym = null) {
 
   // --- Eventos da toolbar ---
   $$('[data-nav]', modal).forEach(b => {
-    b.addEventListener('click', async () => {
-      const dir = Number(b.dataset.nav);
-      await navigateFinMonth(dir);
-    });
+    b.addEventListener('click', () => navigateFinMonth(Number(b.dataset.nav)));
   });
 
-  $('#fin-month-select', modal).addEventListener('change', async (e) => {
-    await loadFinData(e.target.value);
+  $('#fin-month-select', modal).addEventListener('change', (e) => {
+    const next = e.target.value;
+    if (!confirmDiscardFin()) {
+      e.target.value = finCurrentYM;
+      return;
+    }
+    loadFinData(next);
   });
 
   $('#fin-add-row', modal).addEventListener('click', () => openFinRowModal(null));
@@ -947,68 +996,100 @@ async function openFinModal(ym = null) {
   $('#fin-add-total', modal).addEventListener('click', () => openFinTotalModal(null));
   $('#fin-save', modal).addEventListener('click', saveFinMonth);
 
-  // atalhos: Delete para apagar linha selecionada
-  const handleKey = (e) => {
-    if (e.key === 'Delete' || e.key === 'Backspace') {
-      const selected = finTable.getSelectedRows();
-      if (selected.length) {
-        if (confirm(`Excluir ${selected.length} linha(s) selecionada(s)?`)) {
-          selected.forEach(r => r.delete());
-          updateFinTotals();
-        }
-      }
-    }
-  };
-  modal.addEventListener('keydown', handleKey);
+  document.addEventListener('keydown', onFinKeydown);
+}
 
-  // limpa listener ao fechar
-  const origClose = close;
-  const wrappedClose = () => {
-    modal.removeEventListener('keydown', handleKey);
-    if (finTable) {
-      finTable.destroy();
-      finTable = null;
-    }
-    origClose();
-  };
-  modal.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', wrappedClose));
-  modal.querySelector('.overlay').addEventListener('mousedown', (e) => {
-    if (e.target === modal.parentElement) wrappedClose();
+function onFinKeydown(e) {
+  if (!finTable) return;
+  if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+  const tag = (e.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+  const selected = finTable.getSelectedRows();
+  if (!selected.length) return;
+  e.preventDefault();
+  if (!confirm(`Excluir ${selected.length} linha(s) selecionada(s)?`)) return;
+  Promise.all(selected.map(r => r.delete())).then(() => {
+    markFinDirty();
+    updateFinTotals();
   });
+}
+
+function kindFormatter(cell) {
+  const v = cell.getValue();
+  if (!v) return '<span class="fin-kind fin-kind-empty">—</span>';
+  return `<span class="fin-kind">${esc(v)}</span>`;
+}
+
+function actionsFormatter() {
+  return `<div class="fin-row-actions">
+      <button type="button" class="btn-icon" data-fin-act="edit" title="Editar" aria-label="Editar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+      </button>
+      <button type="button" class="btn-icon" data-fin-act="dup" title="Duplicar" aria-label="Duplicar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg>
+      </button>
+      <button type="button" class="btn-icon" data-fin-act="del" title="Excluir" aria-label="Excluir">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+      </button>
+    </div>`;
+}
+
+function onFinRowAction(e, cell) {
+  const btn = e.target.closest('[data-fin-act]');
+  if (!btn) return;
+  const row = cell.getRow();
+  const act = btn.dataset.finAct;
+
+  if (act === 'edit') {
+    openFinRowModal(row.getData(), true);
+    return;
+  }
+  if (act === 'dup') {
+    const d = row.getData();
+    finTable.addRow({ ...d, id: newID() });
+    markFinDirty();
+    updateFinTotals();
+    return;
+  }
+  if (act === 'del') {
+    if (!confirm(`Excluir "${row.getData().label || 'esta linha'}"?`)) return;
+    row.delete().then(() => {
+      markFinDirty();
+      updateFinTotals();
+    });
+  }
 }
 
 async function navigateFinMonth(dir) {
   const months = finMonthsCache.map(m => m.ym).sort((a, b) => b.localeCompare(a));
+  if (!months.length) return;
   const idx = months.indexOf(finCurrentYM);
-  let nextIdx = idx + dir;
-  if (nextIdx < 0) nextIdx = months.length - 1;
-  if (nextIdx >= months.length) nextIdx = 0;
-  if (months[nextIdx]) {
-    await loadFinData(months[nextIdx]);
-  }
+  const nextIdx = idx < 0 ? 0 : (idx + dir + months.length) % months.length;
+  if (months[nextIdx] === finCurrentYM) return;
+  if (!confirmDiscardFin()) return;
+  await loadFinData(months[nextIdx]);
 }
 
 async function loadFinData(ym) {
   finCurrentYM = ym;
   const sub = $('#fin-modal-sub');
-  if (sub) sub.textContent = fmtYM(ym);
-  const sel = $('#fin-month-select');
-  if (sel) sel.value = ym;
+  if (sub) sub.textContent = capitalize(fmtYM(ym));
+  populateMonthSelect(ym);
 
   try {
     const m = await api('/api/fin/' + encodeURIComponent(ym));
-    if (finTable) {
-      finTable.setData(m.rows || []);
-    }
-    updateFinTotals(m.totals || []);
+    finTotalsCache = Array.isArray(m.totals) ? m.totals : [];
+    if (finTable) finTable.setData(m.rows || []);
   } catch (err) {
-    if (err.status === 404) {
-      if (finTable) finTable.setData([]);
-      updateFinTotals([]);
+    if (err.status !== 404) {
+      toast(err.message);
       return;
     }
-    toast(err.message);
+    finTotalsCache = [];
+    if (finTable) finTable.setData([]);
   }
+  updateFinTotals(finTotalsCache);
+  setFinDirty(false);
 }
 
 function valueFormatter(cell) {
@@ -1025,24 +1106,16 @@ function sumFormatter(cell) {
   return `<strong class="${cls}">${fmtBRL(v)}</strong>`;
 }
 
-function rowFormatter(row) {
-  const data = row.getData();
-  if (data._isTotal) {
-    row.getElement().classList.add('fin-total-row');
-  }
-}
-
 function onCellEdited(cell) {
-  // recalcula totais customizados após edição
+  markFinDirty();
   updateFinTotals();
 }
 
-function updateFinTotals(customTotals = []) {
+function updateFinTotals(customTotals = finTotalsCache) {
   const wrap = $('#fin-totals');
   if (!wrap) return;
   const data = finTable ? finTable.getData() : [];
-  const idMap = {};
-  data.forEach((r, i) => { idMap[r.id] = { ...r, _index: i }; });
+  const byId = new Map(data.map(r => [r.id, r]));
 
   // Totais automáticos (soma de todas as linhas por sinal)
   let sumPos = 0, sumNeg = 0;
@@ -1052,64 +1125,55 @@ function updateFinTotals(customTotals = []) {
     else if (v < 0) sumNeg += v;
   });
 
-  let html = '';
-  // Chips dos totais customizados
-  customTotals.forEach(t => {
-    let sum = 0;
-    t.rowIds.forEach(rid => {
-      const r = idMap[rid];
-      if (r) sum += Number(r.value) || 0;
-    });
+  // Chips das somas personalizadas
+  const chips = (customTotals || []).map(t => {
+    const sum = (t.rowIds || []).reduce((acc, rid) => acc + (Number(byId.get(rid)?.value) || 0), 0);
     const cls = sum > 0 ? 'positive' : (sum < 0 ? 'negative' : '');
-    html += `
+    return `
       <div class="fin-total-chip" data-total-id="${esc(t.id)}">
         <span class="fin-total-label">${esc(t.label)}</span>
         <span class="fin-total-value ${cls}">${fmtBRL(sum)}</span>
         <div class="fin-total-actions">
-          <button class="btn-icon" data-edit-total title="Editar" aria-label="Editar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg></button>
-          <button class="btn-icon" data-del-total title="Excluir" aria-label="Excluir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg></button>
+          <button type="button" class="btn-icon" data-edit-total title="Editar" aria-label="Editar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg></button>
+          <button type="button" class="btn-icon" data-del-total title="Excluir" aria-label="Excluir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg></button>
         </div>
       </div>`;
-  });
+  }).join('');
 
-  // Totais gerais
-  html = `
-    <div class="fin-total-chip">
-      <span class="fin-total-label">Entradas (soma +)</span>
-      <span class="fin-total-value positive">${fmtBRL(sumPos)}</span>
+  wrap.innerHTML = `
+    <div class="fin-totals-main">
+      <div class="fin-total-chip fin-total-main-chip">
+        <span class="fin-total-label">Entradas</span>
+        <span class="fin-total-value positive">${fmtBRL(sumPos)}</span>
+      </div>
+      <div class="fin-total-chip fin-total-main-chip">
+        <span class="fin-total-label">Saídas</span>
+        <span class="fin-total-value negative">${fmtBRL(sumNeg)}</span>
+      </div>
+      <div class="fin-total-chip fin-total-main-chip">
+        <span class="fin-total-label">Saldo líquido</span>
+        <span class="fin-total-value ${(sumPos + sumNeg) >= 0 ? 'positive' : 'negative'}">${fmtBRL(sumPos + sumNeg)}</span>
+      </div>
     </div>
-    <div class="fin-total-chip">
-      <span class="fin-total-label">Saídas (soma -)</span>
-      <span class="fin-total-value negative">${fmtBRL(sumNeg)}</span>
-    </div>
-    <div class="fin-total-chip">
-      <span class="fin-total-label">Saldo líquido</span>
-      <span class="fin-total-value ${(sumPos + sumNeg) >= 0 ? 'positive' : 'negative'}">${fmtBRL(sumPos + sumNeg)}</span>
-    </div>
-  ` + html;
+    ${chips ? `<div class="fin-totals-custom">${chips}</div>` : ''}`;
 
-  wrap.innerHTML = html;
-
-  // bind ações dos chips
+  // ações dos chips personalizados
   $$('[data-edit-total]', wrap).forEach(b => {
     b.addEventListener('click', (e) => {
-      const chip = e.target.closest('.fin-total-chip');
-      const id = chip.dataset.totalId;
-      const t = customTotals.find(x => x.id === id);
+      const id = e.target.closest('.fin-total-chip').dataset.totalId;
+      const t = finTotalsCache.find(x => x.id === id);
       if (t) openFinTotalModal(t);
     });
   });
   $$('[data-del-total]', wrap).forEach(b => {
-    b.addEventListener('click', async (e) => {
-      const chip = e.target.closest('.fin-total-chip');
-      const id = chip.dataset.totalId;
-      if (confirm('Excluir esta soma personalizada?')) {
-        // remove do mês atual (precisa salvar)
-        const m = await api('/api/fin/' + encodeURIComponent(finCurrentYM));
-        m.totals = (m.totals || []).filter(t => t.id !== id);
-        await api('/api/fin/' + encodeURIComponent(finCurrentYM), { method: 'PUT', body: m });
-        await loadFinData(finCurrentYM);
-      }
+    b.addEventListener('click', (e) => {
+      const id = e.target.closest('.fin-total-chip').dataset.totalId;
+      const t = finTotalsCache.find(x => x.id === id);
+      if (!t) return;
+      if (!confirm(`Excluir a soma "${t.label}"?`)) return;
+      finTotalsCache = finTotalsCache.filter(x => x.id !== id);
+      updateFinTotals();
+      markFinDirty();
     });
   });
 }
@@ -1125,18 +1189,12 @@ async function saveFinMonth() {
       kind: r.kind,
       value: Number(r.value) || 0,
     }));
-    // Totais customizados são lidos dos chips
-    const totals = [];
-    $$('.fin-total-chip[data-total-id]', $('#fin-totals')).forEach(chip => {
-      const id = chip.dataset.totalId;
-      const label = chip.querySelector('.fin-total-label').textContent;
-      const rowIds = [];
-      // recupera do mês atual
+    const saved = await api('/api/fin/' + encodeURIComponent(finCurrentYM), {
+      method: 'PUT',
+      body: { rows, totals: finTotalsCache },
     });
-    // melhor: buscar do servidor e mesclar
-    const m = await api('/api/fin/' + encodeURIComponent(finCurrentYM));
-    const payload = { rows, totals: m.totals || [] };
-    await api('/api/fin/' + encodeURIComponent(finCurrentYM), { method: 'PUT', body: payload });
+    finTotalsCache = Array.isArray(saved.totals) ? saved.totals : finTotalsCache;
+    setFinDirty(false);
     toast('Consolidado salvo');
     await loadFinMonths();
     await loadFinData(finCurrentYM);
@@ -1148,40 +1206,143 @@ async function saveFinMonth() {
 }
 
 async function createNewFinMonth() {
-  const now = new Date();
-  const curYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const ym = prompt('Mês (YYYY-MM):', curYM);
-  if (!ym) return;
-  if (!/^\d{4}-\d{2}$/.test(ym)) { toast('Formato inválido. Use YYYY-MM'); return; }
-  try {
-    await api('/api/fin', { method: 'POST', body: { ym } });
-    toast('Mês criado');
-    await loadFinMonths();
-    await loadFinData(ym);
-  } catch (err) {
-    toast(err.message);
-  }
+  if (!confirmDiscardFin()) return;
+
+  const base = finCurrentYM ? parseYM(finCurrentYM) : new Date();
+  const next = new Date(base.getFullYear(), base.getMonth() + 1, 1);
+  const def = `${next.getFullYear()}-${pad(next.getMonth() + 1)}`;
+  const options = finMonthsCache
+    .map(m => `<option value="${m.ym}">${esc(capitalize(fmtYM(m.ym)))}</option>`)
+    .join('');
+
+  const html = `
+    <div class="modal-head">
+      <div>
+        <h2>Novo mês</h2>
+        <p class="modal-sub">Crie um consolidado em branco ou copie os lançamentos de outro mês.</p>
+      </div>
+      <button type="button" class="btn-icon" data-close aria-label="Fechar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+      </button>
+    </div>
+    <form class="event-form">
+      <div class="field">
+        <label for="fin-new-ym">Mês</label>
+        <input id="fin-new-ym" name="ym" type="month" value="${def}" required>
+      </div>
+      <div class="field">
+        <label for="fin-new-copy">Copiar lançamentos de (opcional)</label>
+        <select id="fin-new-copy" name="copyFrom">
+          <option value="">Começar em branco</option>
+          ${options}
+        </select>
+      </div>
+      <p class="form-error" hidden></p>
+      <div class="modal-foot">
+        <span></span>
+        <div class="foot-right">
+          <button type="button" class="btn" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary">Criar mês</button>
+        </div>
+      </div>
+    </form>`;
+
+  const { modal, close } = openModal(html, '', { stack: true });
+  const form = $('form', modal);
+  const errEl = $('.form-error', modal);
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errEl.hidden = true;
+    const fd = new FormData(form);
+    const ym = String(fd.get('ym') || '');
+    const copyFrom = String(fd.get('copyFrom') || '');
+    if (!/^\d{4}-\d{2}$/.test(ym)) {
+      errEl.textContent = 'Escolha um mês válido.';
+      errEl.hidden = false;
+      return;
+    }
+    const btn = $('button[type=submit]', form);
+    btn.disabled = true;
+    try {
+      await api('/api/fin', { method: 'POST', body: copyFrom ? { ym, copyFrom } : { ym } });
+      close();
+      await loadFinMonths();
+      await loadFinData(ym);
+      toast('Mês criado');
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+      btn.disabled = false;
+    }
+  });
 }
 
 async function copyFinMonth() {
-  if (finMonthsCache.length < 2) { toast('Não há outro mês para copiar'); return; }
+  if (!confirmDiscardFin()) return;
   const months = finMonthsCache.map(m => m.ym).filter(m => m !== finCurrentYM);
   if (!months.length) { toast('Não há outro mês para copiar'); return; }
-  const options = months.map(m => `<option value="${m}">${fmtYM(m)}</option>`).join('');
-  const html = `<div class="modal-head"><h2>Copiar mês</h2></div><form class="event-form"><div class="field"><label>Mês de origem</label><select name="from">${options}</select></div><p class="form-error" hidden></p><div class="modal-foot"><span></span><div class="foot-right"><button type="button" class="btn" data-close>Cancelar</button><button type="submit" class="btn btn-primary">Copiar</button></div></div></form>`;
-  const { modal, close } = openModal(html);
+
+  const options = months.map(m => `<option value="${m}">${esc(capitalize(fmtYM(m)))}</option>`).join('');
+  const html = `
+    <div class="modal-head">
+      <div>
+        <h2>Copiar de outro mês</h2>
+        <p class="modal-sub">Os lançamentos de ${esc(capitalize(fmtYM(finCurrentYM)))} serão substituídos.</p>
+      </div>
+      <button type="button" class="btn-icon" data-close aria-label="Fechar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+      </button>
+    </div>
+    <form class="event-form">
+      <div class="field">
+        <label for="fin-copy-from">Mês de origem</label>
+        <select id="fin-copy-from" name="from">${options}</select>
+      </div>
+      <p class="form-error" hidden></p>
+      <div class="modal-foot">
+        <span></span>
+        <div class="foot-right">
+          <button type="button" class="btn" data-close>Cancelar</button>
+          <button type="submit" class="btn btn-primary">Copiar lançamentos</button>
+        </div>
+      </div>
+    </form>`;
+
+  const { modal, close } = openModal(html, '', { stack: true });
   const form = $('form', modal);
+  const errEl = $('.form-error', modal);
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const from = new FormData(form).get('from');
+    errEl.hidden = true;
+    const from = String(new FormData(form).get('from') || '');
+    const btn = $('button[type=submit]', form);
+    btn.disabled = true;
     try {
-      await api('/api/fin', { method: 'POST', body: { ym: finCurrentYM, copyFrom: from } });
-      toast('Mês copiado');
+      const src = await api('/api/fin/' + encodeURIComponent(from));
+      const idMap = new Map();
+      const rows = (src.rows || []).map(r => {
+        const id = newID();
+        idMap.set(r.id, id);
+        return { id, label: r.label, kind: r.kind, value: Number(r.value) || 0 };
+      });
+      const totals = (src.totals || []).map(t => ({
+        id: newID(),
+        label: t.label,
+        rowIds: (t.rowIds || []).map(id => idMap.get(id)).filter(Boolean),
+      }));
+      await api('/api/fin/' + encodeURIComponent(finCurrentYM), {
+        method: 'PUT',
+        body: { rows, totals },
+      });
       close();
-      await loadFinMonths();
       await loadFinData(finCurrentYM);
+      toast('Lançamentos copiados');
     } catch (err) {
-      toast(err.message);
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+      btn.disabled = false;
     }
   });
 }
@@ -1208,7 +1369,7 @@ async function deleteFinMonth() {
 function openFinRowModal(rowData = null, isEdit = false) {
   const template = $('#fin-row-template');
   const inner = template.innerHTML;
-  const { modal, close } = openModal(inner);
+  const { modal, close } = openModal(inner, '', { stack: true });
   const title = $('#fin-row-title', modal);
   title.textContent = isEdit ? 'Editar linha' : 'Nova linha';
   const form = $('#fin-row-form', modal);
@@ -1250,6 +1411,7 @@ function openFinRowModal(rowData = null, isEdit = false) {
         }
       }
       close();
+      markFinDirty();
       updateFinTotals();
       toast(isEdit ? 'Linha atualizada' : 'Linha adicionada');
     } catch (err) {
@@ -1269,7 +1431,7 @@ function openFinRowModal(rowData = null, isEdit = false) {
 function openFinTotalModal(totalData = null) {
   const template = $('#fin-total-template');
   const inner = template.innerHTML;
-  const { modal, close } = openModal(inner);
+  const { modal, close } = openModal(inner, '', { stack: true });
   const title = $('#fin-total-title', modal);
   const isEdit = !!totalData;
   title.textContent = isEdit ? 'Editar soma personalizada' : 'Nova soma personalizada';
@@ -1287,40 +1449,32 @@ function openFinTotalModal(totalData = null) {
     form.dataset.id = totalData.id || '';
     // pré-seleciona as linhas
     Array.from(select.options).forEach(opt => {
-      if (totalData.rowIds.includes(opt.value)) opt.selected = true;
+      if ((totalData.rowIds || []).includes(opt.value)) opt.selected = true;
     });
   }
 
-  form.addEventListener('submit', async (e) => {
+  form.addEventListener('submit', (e) => {
     e.preventDefault();
     errEl.hidden = true;
     const fd = new FormData(form);
-    const label = fd.get('label').trim();
+    const label = String(fd.get('label') || '').trim();
     const rowIds = Array.from(select.selectedOptions).map(o => o.value);
     if (!label) return showErr('Informe o nome da soma.');
     if (!rowIds.length) return showErr('Selecione pelo menos uma linha.');
 
-    const btn = $('button[type=submit]', form);
-    btn.disabled = true;
-
-    try {
-      const m = await api('/api/fin/' + encodeURIComponent(finCurrentYM));
-      const totals = m.totals || [];
-      const id = form.dataset.id || newID();
-      if (isEdit) {
-        const idx = totals.findIndex(t => t.id === id);
-        if (idx >= 0) totals[idx] = { id, label, rowIds };
-      } else {
-        totals.push({ id, label, rowIds });
-      }
-      await api('/api/fin/' + encodeURIComponent(finCurrentYM), { method: 'PUT', body: { rows: m.rows, totals } });
-      close();
-      await loadFinData(finCurrentYM);
-      toast(isEdit ? 'Soma atualizada' : 'Soma criada');
-    } catch (err) {
-      showErr(err.message);
-      btn.disabled = false;
+    const id = form.dataset.id || newID();
+    if (isEdit) {
+      const idx = finTotalsCache.findIndex(t => t.id === id);
+      if (idx >= 0) finTotalsCache[idx] = { id, label, rowIds };
+      else finTotalsCache.push({ id, label, rowIds });
+    } else {
+      finTotalsCache.push({ id, label, rowIds });
     }
+
+    close();
+    updateFinTotals();
+    markFinDirty();
+    toast(isEdit ? 'Soma atualizada' : 'Soma criada');
   });
 
   function showErr(msg) {

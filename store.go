@@ -403,17 +403,24 @@ func (s *Store) CreateFinMonth(m FinMonth) (FinMonth, error) {
 func (s *Store) SaveFinMonth(m FinMonth) (FinMonth, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	m = cloneFinMonth(m)
 	for i := range s.data.FinMonths {
 		if s.data.FinMonths[i].YM != m.YM {
 			continue
 		}
-		s.data.FinMonths[i] = cloneFinMonth(m)
+		s.data.FinMonths[i] = m
 		if err := s.saveLocked(); err != nil {
 			return FinMonth{}, err
 		}
 		return cloneFinMonth(m), nil
 	}
-	return FinMonth{}, errors.New("consolidado não encontrado")
+	// ainda não existe: cria para que salvar um mês novo funcione
+	s.data.FinMonths = append(s.data.FinMonths, m)
+	sort.SliceStable(s.data.FinMonths, func(i, j int) bool { return s.data.FinMonths[i].YM > s.data.FinMonths[j].YM })
+	if err := s.saveLocked(); err != nil {
+		return FinMonth{}, err
+	}
+	return cloneFinMonth(m), nil
 }
 
 func (s *Store) DeleteFinMonth(ym string) error {

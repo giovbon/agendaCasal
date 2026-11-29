@@ -1,6 +1,0 @@
-2026/11/28 13:55:04 Nossa Agenda rodando em http://localhost:8080
-2026/11/28 13:55:04 dados em ./data/agenda.json
-2026/11/28 13:55:06 POST /api/status -> 301 (1ms)
-2026/11/28 13:55:14 GET /api/status -> 200 (3ms)
-2026/11/28 13:55:25 POST /api/login -> 401 (391ms)
-2026/11/28 13:55:34 POST /api/login -> 401 (387ms)
