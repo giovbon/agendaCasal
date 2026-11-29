@@ -1008,7 +1008,7 @@ function onFinKeydown(e) {
   Promise.all(selected.map(r => r.delete())).then(() => {
     markFinDirty();
     updateFinTotals();
-    saveFinMonth(); // Auto-save
+    if (!finIgnoreEdits) saveFinMonth(); // Auto-save
   });
 }
 
@@ -1047,7 +1047,7 @@ function onFinRowAction(e, cell) {
     finTable.addRow({ ...d, id: newID() });
     markFinDirty();
     updateFinTotals();
-    saveFinMonth(); // Auto-save
+    if (!finIgnoreEdits) saveFinMonth(); // Auto-save
     return;
   }
   if (act === 'del') {
@@ -1055,7 +1055,7 @@ function onFinRowAction(e, cell) {
     row.delete().then(() => {
       markFinDirty();
       updateFinTotals();
-      saveFinMonth(); // Auto-save
+      if (!finIgnoreEdits) saveFinMonth(); // Auto-save
     });
   }
 }
@@ -1431,7 +1431,7 @@ function openFinRowModal(rowData = null, isEdit = false) {
       close();
       markFinDirty();
       updateFinTotals();
-      saveFinMonth(); // Auto-save
+      if (!finIgnoreEdits) saveFinMonth(); // Auto-save
       toast(isEdit ? 'Linha atualizada' : 'Linha adicionada');
     } catch (err) {
       showErr(err.message);
@@ -1493,7 +1493,7 @@ function openFinTotalModal(totalData = null) {
     close();
     updateFinTotals();
     markFinDirty();
-    saveFinMonth(); // Auto-save
+    if (!finIgnoreEdits) saveFinMonth(); // Auto-save
     toast(isEdit ? 'Soma atualizada' : 'Soma criada');
   });
 
