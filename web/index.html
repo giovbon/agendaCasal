@@ -148,6 +148,9 @@
     </div>
 
     <div class="fin-actions">
+      <button class="btn" id="fin-year-view" title="Visão anual: entradas, saídas e mapa de calor">
+        <span class="fin-long">Anual</span><span class="fin-short">Ano</span>
+      </button>
       <button class="btn" id="fin-new-month">Novo mês</button>
       <button class="btn" id="fin-copy-month">Copiar</button>
       <button class="btn btn-ghost-danger" id="fin-delete-month">Excluir</button>
@@ -232,6 +235,67 @@
     </div>
   </form>
 </div>
+<!-- Visão anual (template, preenchido via JS) -->
+<div id="fin-year-template" hidden>
+  <header class="fin-head">
+    <div class="fin-head-title">
+      <h2>Visão anual</h2>
+      <p class="modal-sub" id="fin-year-sub">Consolidados do ano</p>
+    </div>
+
+    <div class="fin-month-nav">
+      <button class="btn-icon" data-year-nav="-1" aria-label="Ano anterior">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg>
+      </button>
+      <select id="fin-year-select" aria-label="Ano da visão anual"></select>
+      <button class="btn-icon" data-year-nav="1" aria-label="Próximo ano">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"></path></svg>
+      </button>
+    </div>
+
+    <div class="fin-actions">
+      <button type="button" class="btn-icon" data-close aria-label="Fechar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="fin-body year-body">
+    <div class="year-kpis" id="fin-year-kpis"></div>
+
+    <section class="year-card">
+      <div class="year-card-head">
+        <div>
+          <h3>Entradas e saídas por mês</h3>
+          <p class="year-card-sub">Cada barra soma os lançamentos do consolidado mensal.</p>
+        </div>
+        <div class="year-legend">
+          <span class="year-legend-item"><i class="year-swatch in"></i>Entradas</span>
+          <span class="year-legend-item"><i class="year-swatch out"></i>Saídas</span>
+          <span class="year-legend-item"><i class="year-swatch net"></i>Saldo</span>
+        </div>
+      </div>
+      <div class="year-chart-wrap" id="fin-year-chart"></div>
+    </section>
+
+    <section class="year-card">
+      <div class="year-card-head">
+        <div>
+          <h3>Mapa de calor do ano</h3>
+          <p class="year-card-sub">Cada coluna é uma semana; cada quadradinho é um dia. Passe o mouse para ver os valores.</p>
+        </div>
+        <div class="year-toggles" id="fin-year-toggles">
+          <button type="button" data-heat="net">Saldo</button>
+          <button type="button" data-heat="in">Entradas</button>
+          <button type="button" data-heat="out">Saídas</button>
+        </div>
+      </div>
+      <div class="year-heat-wrap" id="fin-year-heat"></div>
+      <div class="year-heat-legend" id="fin-year-heat-legend"></div>
+    </section>
+  </div>
+</div>
+
 <noscript><p style="padding:24px;text-align:center">Este app precisa de JavaScript.</p></noscript>
 <script src="/vendor/tabulator.min.js"></script>
 <script src="/app.js"></script>

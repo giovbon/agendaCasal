@@ -1153,6 +1153,7 @@ async function openFinModal(ym = null) {
   });
 
   $('#fin-add-row', modal).addEventListener('click', () => openFinRowModal(null));
+  $('#fin-year-view', modal).addEventListener('click', () => openFinYearModal(finCurrentYM));
   $('#fin-new-month', modal).addEventListener('click', createNewFinMonth);
   $('#fin-copy-month', modal).addEventListener('click', copyFinMonth);
   $('#fin-delete-month', modal).addEventListener('click', deleteFinMonth);
@@ -1322,10 +1323,7 @@ function updateFinTotals(customTotals = finTotalsCache) {
         <span class="fin-total-label">Saídas</span>
         <span class="fin-total-value negative">${fmtBRL(sumNeg)}</span>
       </div>
-      <div class="fin-total-chip fin-total-main-chip">
-        <span class="fin-total-label">Líquido</span>
-        <span class="fin-total-value ${(sumPos + sumNeg) >= 0 ? 'positive' : 'negative'}">${fmtBRL(sumPos + sumNeg)}</span>
-      </div>
+
     </div>
     ${chips ? `<div class="fin-totals-custom">${chips}</div>` : ''}`;
 
@@ -1671,6 +1669,393 @@ function openFinTotalModal(totalData = null) {
     errEl.textContent = msg;
     errEl.hidden = false;
   }
+}
+
+/* ============================================================
+   VISÃO ANUAL — derivada dos consolidados mensais
+   ============================================================ */
+
+const FIN_MONTHS_SHORT = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+const FIN_MONTHS_LONG = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+];
+
+// Junta todos os consolidados de um ano em totais mensais e diários.
+function finYearData(year) {
+  const months = Array.from({ length: 12 }, (_, i) => ({
+    month: i + 1,
+    entradas: 0,
+    saidas: 0,
+    saldo: 0,
+  }));
+  const days = new Map();
+  let monthsWithData = 0;
+
+  for (const m of finMonthsCache) {
+    if (!m || !m.ym || Number(String(m.ym).slice(0, 4)) !== year) continue;
+    const fallbackDate = `${m.ym}-01`;
+    let hasData = false;
+
+    for (const row of m.rows || []) {
+      const value = Number(row.value);
+      if (!Number.isFinite(value) || value === 0) continue;
+      hasData = true;
+
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(row.date || '') ? row.date : fallbackDate;
+      const monthIdx = Number(date.slice(5, 7)) - 1;
+      const bucket = months[monthIdx];
+      if (!bucket) continue;
+
+      if (value > 0) bucket.entradas += value;
+      else bucket.saidas += -value;
+      bucket.saldo += value;
+
+      const dayDate = date.slice(0, 4) === String(year) ? date : fallbackDate;
+      let day = days.get(dayDate);
+      if (!day) {
+        day = { entradas: 0, saidas: 0 };
+        days.set(dayDate, day);
+      }
+      if (value > 0) day.entradas += value;
+      else day.saidas += -value;
+    }
+    if (hasData) monthsWithData++;
+  }
+
+  const totals = months.reduce(
+    (acc, m) => {
+      acc.entradas += m.entradas;
+      acc.saidas += m.saidas;
+      acc.saldo += m.saldo;
+      return acc;
+    },
+    { entradas: 0, saidas: 0, saldo: 0 },
+  );
+
+  return { year, months, days, totals, monthsWithData };
+}
+
+function fmtAxisBRL(value) {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '-' : '';
+  if (abs >= 1e6) return `${sign}${(abs / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mi`;
+  if (abs >= 1e3) return `${sign}${(abs / 1e3).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mil`;
+  if (abs > 0 && abs < 10) return `${sign}${abs.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${sign}${abs.toLocaleString('pt-BR', { maximumFractionDigits: 0 })}`;
+}
+
+function renderFinYearKpis(el, data) {
+  if (!el) return;
+  const t = data.totals;
+  const pct = t.entradas > 0 ? Math.round((t.saidas / t.entradas) * 100) : null;
+  const avg = data.monthsWithData ? t.saldo / data.monthsWithData : 0;
+  const netCls = t.saldo > 0 ? 'positive' : t.saldo < 0 ? 'negative' : 'zero';
+
+  el.innerHTML = `
+    <div class="year-kpi in">
+      <span class="year-kpi-label">Entradas no ano</span>
+      <strong>${fmtBRL(t.entradas)}</strong>
+      <span class="year-kpi-sub">${data.monthsWithData} ${data.monthsWithData === 1 ? 'mês lançado' : 'meses lançados'}</span>
+    </div>
+    <div class="year-kpi out">
+      <span class="year-kpi-label">Saídas no ano</span>
+      <strong>${fmtBRL(-t.saidas)}</strong>
+      <span class="year-kpi-sub">${pct === null ? 'sem entradas registradas' : `${pct}% das entradas`}</span>
+    </div>
+    <div class="year-kpi net ${netCls}">
+      <span class="year-kpi-label">Saldo do ano</span>
+      <strong>${fmtBRL(t.saldo)}</strong>
+      <span class="year-kpi-sub">${data.monthsWithData ? `média de ${fmtBRL(avg)} por mês lançado` : 'nenhum lançamento'}</span>
+    </div>`;
+}
+
+function renderFinYearChart(el, data) {
+  if (!el) return;
+  const { year } = data;
+  // A largura acompanha o container: assim os textos não ficam minúsculos
+  // em telas estreitas nem gigantes em telas largas.
+  const wrapW = Math.round(el.clientWidth || 0);
+  const W = Math.max(300, Math.min(1200, wrapW || 960));
+  const compact = W < 700;
+  const H = compact ? 188 : 210;
+  const L = compact ? 46 : 62;
+  const R = compact ? 10 : 16;
+  const T = compact ? 10 : 12;
+  const B = compact ? 28 : 30;
+  const plotW = W - L - R;
+  const plotH = H - T - B;
+  const zeroY = T + plotH / 2;
+  const empty = data.totals.entradas === 0 && data.totals.saidas === 0;
+  const maxAbs = empty ? 1 : Math.max(...data.months.map((m) => Math.max(m.entradas, m.saidas))) * 1.16;
+  const slot = plotW / 12;
+  const barW = Math.max(compact ? 5 : 8, Math.min(compact ? 12 : 22, slot * 0.27));
+  const y = (value) => zeroY - (value / maxAbs) * (plotH / 2);
+
+  let grid = '';
+  const axisValues = empty ? [0] : [maxAbs, maxAbs / 2, 0, -maxAbs / 2, -maxAbs];
+  for (const value of axisValues) {
+    const yy = y(value).toFixed(2);
+    grid += `<line class="${value === 0 ? 'yc-zero' : 'yc-gridline'}" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"></line>`;
+    if (!empty) {
+      grid += `<text class="yc-axis" x="${L - 8}" y="${yy}" text-anchor="end" dominant-baseline="middle">${esc(fmtAxisBRL(value))}</text>`;
+    }
+  }
+
+  let bars = '';
+  let labels = '';
+  const netPoints = [];
+  data.months.forEach((m, i) => {
+    const cx = L + slot * i + slot / 2;
+    const hIn = (m.entradas / maxAbs) * (plotH / 2);
+    const hOut = (m.saidas / maxAbs) * (plotH / 2);
+    const xIn = cx - barW - 1.5;
+    const xOut = cx + 1.5;
+    const tip = `${FIN_MONTHS_LONG[i]} de ${year}\nEntradas: ${fmtBRL(m.entradas)}\nSaídas: ${fmtBRL(-m.saidas)}\nSaldo: ${fmtBRL(m.saldo)}`;
+
+    if (hIn > 0.4) {
+      bars += `<rect class="yc-bar-in" x="${xIn.toFixed(2)}" y="${(zeroY - hIn).toFixed(2)}" width="${barW.toFixed(2)}" height="${hIn.toFixed(2)}" rx="2" fill="url(#finYearIn)"><title>${esc(tip)}</title></rect>`;
+    }
+    if (hOut > 0.4) {
+      bars += `<rect class="yc-bar-out" x="${xOut.toFixed(2)}" y="${zeroY.toFixed(2)}" width="${barW.toFixed(2)}" height="${hOut.toFixed(2)}" rx="2" fill="url(#finYearOut)"><title>${esc(tip)}</title></rect>`;
+    }
+
+    labels += `<text class="yc-month" x="${cx.toFixed(2)}" y="${H - 16}" text-anchor="middle">${FIN_MONTHS_SHORT[i]}</text>`;
+    if (m.entradas || m.saidas) netPoints.push([i, cx, y(m.saldo)]);
+  });
+
+  // A linha de saldo só conecta os meses que têm lançamentos: meses vazios
+  // não viram "saldo zero" no gráfico.
+  const netLine = netPoints.length
+    ? `${netPoints.length > 1
+        ? `<polyline class="yc-net-line" points="${netPoints.map(([, x, yy]) => `${x.toFixed(2)},${yy.toFixed(2)}`).join(' ')}"></polyline>`
+        : ''}
+       ${netPoints
+         .map(([i, x, yy]) => `<circle class="yc-net-dot" cx="${x.toFixed(2)}" cy="${yy.toFixed(2)}" r="3"><title>${esc(`${FIN_MONTHS_LONG[i]}: saldo ${fmtBRL(data.months[i].saldo)}`)}</title></circle>`)
+         .join('')}`
+    : '';
+
+  const emptyMsg = empty
+    ? `<text class="yc-empty" x="${W / 2}" y="${T + plotH / 3}" text-anchor="middle">Nenhum lançamento em ${year}</text>`
+    : '';
+
+  el.innerHTML = `<svg class="year-chart${compact ? ' compact' : ''}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(`Entradas e saídas por mês em ${year}`)}">
+    <defs>
+      <linearGradient id="finYearIn" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#6ee7a0"></stop>
+        <stop offset="1" stop-color="#1f9a53"></stop>
+      </linearGradient>
+      <linearGradient id="finYearOut" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#ff9388"></stop>
+        <stop offset="1" stop-color="#b83e36"></stop>
+      </linearGradient>
+    </defs>
+    ${grid}
+    ${bars}
+    ${netLine}
+    ${labels}
+    ${emptyMsg}
+  </svg>`;
+}
+
+function finDayTitle(dateStr) {
+  const d = parseDate(dateStr);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return new Intl.DateTimeFormat('pt-BR', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(d);
+}
+
+function heatLevel(value, max) {
+  const abs = Math.abs(value);
+  if (!abs) return 0;
+  const ratio = abs / max;
+  if (ratio >= 0.8) return 4;
+  if (ratio >= 0.55) return 3;
+  if (ratio >= 0.3) return 2;
+  return 1;
+}
+
+function renderFinYearHeatLegend(el, mode) {
+  if (!el) return;
+  const sw = (cls) => `<i class="heat-cell ${cls}"></i>`;
+  if (mode === 'net') {
+    el.innerHTML = `
+      <span class="heat-legend-label">Mais saídas</span>
+      ${sw('heat-neg lv4')}${sw('heat-neg lv2')}${sw('heat-zero')}${sw('heat-pos lv2')}${sw('heat-pos lv4')}
+      <span class="heat-legend-label">Mais entradas</span>
+      <span class="heat-legend-sep"></span>
+      ${sw('heat-zero')}<span class="heat-legend-label">Sem lançamento</span>`;
+    return;
+  }
+  const base = mode === 'in' ? 'heat-pos' : 'heat-neg';
+  el.innerHTML = `
+    <span class="heat-legend-label">Menos</span>
+    ${sw(`${base} lv1`)}${sw(`${base} lv2`)}${sw(`${base} lv3`)}${sw(`${base} lv4`)}
+    <span class="heat-legend-label">Mais</span>
+    <span class="heat-legend-sep"></span>
+    ${sw('heat-zero')}<span class="heat-legend-label">Sem lançamento</span>`;
+}
+
+// Calendário do ano: colunas = semanas, linhas = dias da semana.
+function renderFinYearHeat(el, legendEl, data, mode) {
+  if (!el) return;
+  const DAY = 86400000;
+  const year = data.year;
+  const startUTC = Date.UTC(year, 0, 1);
+  const endUTC = Date.UTC(year, 11, 31);
+  const offset = (new Date(startUTC).getUTCDay() + 6) % 7; // segunda = 0
+  const gridStart = startUTC - offset * DAY;
+  const slots = Math.round((endUTC - gridStart) / DAY) + 1;
+  const weeks = Math.ceil(slots / 7);
+
+  let max = 1;
+  for (const [ds, d] of data.days) {
+    if (ds.slice(0, 4) !== String(year)) continue;
+    const value = mode === 'in' ? d.entradas : mode === 'out' ? d.saidas : Math.abs(d.entradas - d.saidas);
+    if (value > max) max = value;
+  }
+
+  const isoAt = (i) => {
+    const d = new Date(gridStart + i * DAY);
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  };
+
+  let lastMonth = -1;
+  let monthLabels = '';
+  for (let w = 0; w < weeks; w++) {
+    const d = new Date(gridStart + w * 7 * DAY);
+    if (d.getUTCFullYear() !== year) continue;
+    const mo = d.getUTCMonth();
+    if (mo === lastMonth) continue;
+    lastMonth = mo;
+    monthLabels += `<span class="heat-month" style="grid-column:${w + 1}">${FIN_MONTHS_SHORT[mo]}</span>`;
+  }
+
+  const dows = ['Seg', '', 'Qua', '', 'Sex', '', 'Dom'];
+  let cells = '';
+  for (let w = 0; w < weeks; w++) {
+    for (let dow = 0; dow < 7; dow++) {
+      const ds = isoAt(w * 7 + dow);
+      if (ds.slice(0, 4) !== String(year)) {
+        cells += '<span class="heat-cell out" aria-hidden="true"></span>';
+        continue;
+      }
+      const d = data.days.get(ds);
+      let value = 0;
+      if (d) value = mode === 'in' ? d.entradas : mode === 'out' ? d.saidas : d.entradas - d.saidas;
+      const lv = heatLevel(value, max);
+      const kind = mode === 'net' ? (value > 0 ? 'pos' : value < 0 ? 'neg' : 'zero') : (mode === 'in' ? 'pos' : 'neg');
+      const cls = lv === 0 ? 'heat-cell heat-zero' : `heat-cell heat-${kind} lv${lv}`;
+      const title = d
+        ? `${finDayTitle(ds)}\nEntradas: ${fmtBRL(d.entradas)}\nSaídas: ${fmtBRL(-d.saidas)}\nSaldo: ${fmtBRL(d.entradas - d.saidas)}`
+        : `${finDayTitle(ds)}\nSem lançamentos`;
+      cells += `<span class="${cls}"${d ? ' data-active="1"' : ''} title="${esc(title)}"></span>`;
+    }
+  }
+
+  const cols = `grid-template-columns:repeat(${weeks}, var(--hcell))`;
+  el.innerHTML = `
+    <div class="heat-inner">
+      <div class="heat-dows">${dows.map((d) => `<span>${d}</span>`).join('')}</div>
+      <div class="heat-months" style="${cols}">${monthLabels}</div>
+      <div class="heat-cells" style="${cols}">${cells}</div>
+    </div>`;
+
+  // Em telas estreitas o ano não cabe inteiro: começa mostrando os dias mais
+  // recentes que têm lançamentos (o usuário pode arrastar para trás).
+  if (el.scrollWidth > el.clientWidth + 4 && el.scrollLeft <= 0) {
+    const active = el.querySelectorAll('.heat-cell[data-active]');
+    if (active.length) {
+      const last = active[active.length - 1];
+      const wrapRect = el.getBoundingClientRect();
+      const cellRect = last.getBoundingClientRect();
+      if (cellRect.right > wrapRect.right - 8) {
+        el.scrollLeft += cellRect.right - wrapRect.right + 28;
+      }
+    }
+  }
+
+  renderFinYearHeatLegend(legendEl, mode);
+}
+
+function finYearOptions(selected) {
+  const years = new Set([new Date().getFullYear(), Number(selected)]);
+  finMonthsCache.forEach((m) => {
+    const y = Number(String(m && m.ym ? m.ym : '').slice(0, 4));
+    if (y) years.add(y);
+  });
+  return [...years]
+    .filter((y) => Number.isFinite(y) && y > 0)
+    .sort((a, b) => b - a)
+    .map((y) => `<option value="${y}" ${y === Number(selected) ? 'selected' : ''}>${y}</option>`)
+    .join('');
+}
+
+async function openFinYearModal(ym = null) {
+  await loadFinMonths();
+
+  const initial = Number(String(ym || finCurrentYM || ymNow()).slice(0, 4));
+  let year = Number.isFinite(initial) && initial > 0 ? initial : new Date().getFullYear();
+  let heatMode = 'net';
+
+  let resizeRaf = 0;
+  const onResize = () => {
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      if (!modal.isConnected) return;
+      renderFinYearChart($('#fin-year-chart', modal), finYearData(year));
+    });
+  };
+
+  const { modal } = openModal($('#fin-year-template').innerHTML, 'fin-modal year-modal', {
+    overlayClass: 'fin-overlay',
+    stack: true,
+    onClose: () => {
+      cancelAnimationFrame(resizeRaf);
+      window.removeEventListener('resize', onResize);
+    },
+  });
+  window.addEventListener('resize', onResize);
+
+  const drawHeat = (data) => {
+    renderFinYearHeat($('#fin-year-heat', modal), $('#fin-year-heat-legend', modal), data, heatMode);
+    $$('[data-heat]', modal).forEach((b) => b.classList.toggle('active', b.dataset.heat === heatMode));
+  };
+
+  const draw = () => {
+    const data = finYearData(year);
+    $('#fin-year-sub', modal).textContent = `Entradas, saídas e mapa de calor de ${year}`;
+    $('#fin-year-select', modal).innerHTML = finYearOptions(year);
+    renderFinYearKpis($('#fin-year-kpis', modal), data);
+    renderFinYearChart($('#fin-year-chart', modal), data);
+    drawHeat(data);
+  };
+
+  $$('[data-year-nav]', modal).forEach((b) => {
+    b.addEventListener('click', () => {
+      year += Number(b.dataset.yearNav);
+      draw();
+    });
+  });
+
+  $('#fin-year-select', modal).addEventListener('change', (e) => {
+    year = Number(e.target.value) || year;
+    draw();
+  });
+
+  $$('[data-heat]', modal).forEach((b) => {
+    b.addEventListener('click', () => {
+      heatMode = b.dataset.heat || 'net';
+      drawHeat(finYearData(year));
+    });
+  });
+
+  draw();
 }
 
 /* ---------- utilidades ---------- */

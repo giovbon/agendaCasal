@@ -1,5 +1,13 @@
 # Changelog
 
+## Não lançado
+
+### Finanças — Visão anual
+- ✅ **Gráfico anual**: entradas (verde) e saídas (vermelho) por mês, com linha de saldo, calculado a partir dos consolidados mensais.
+- ✅ **Mapa de calor anual**: calendário do ano com cores graduadas por dia, alternando entre Saldo, Entradas e Saídas.
+- ✅ **Navegação por ano** e indicadores do ano (entradas, saídas, saldo e média mensal).
+- ✅ **Responsivo**: gráfico adaptado à largura e mapa de calor com rolagem horizontal no celular.
+
 ## v1.0.0 (2026-11-29)
 
 ### Core Fixes:
