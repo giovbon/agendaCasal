@@ -2,6 +2,12 @@
 
 ## Não lançado
 
+### Armazenamento — SQLite
+- ✅ **Banco SQLite**: os dados saíram do `agenda.json` para `data/agenda.db` (arquivo único, modo WAL, transações e integridade referencial).
+- ✅ **Migração automática**: na primeira execução, se o banco estiver vazio e houver um `agenda.json`, tudo é importado (usuários, eventos, rotina marcada e consolidados financeiros). O JSON original é mantido como backup.
+- ✅ **Sem cgo**: driver `modernc.org/sqlite` puro em Go; binário e imagem Docker continuam funcionando sem dependências de sistema.
+- ✅ **Testes**: testes de importação, CRUD de eventos, rotina automática, consolidados e caminho com espaços.
+
 ### Finanças — Visão anual
 - ✅ **Gráfico anual**: entradas (verde) e saídas (vermelho) por mês, com linha de saldo, calculado a partir dos consolidados mensais.
 - ✅ **Mapa de calor anual**: calendário do ano com cores graduadas por dia, alternando entre Saldo, Entradas e Saídas.

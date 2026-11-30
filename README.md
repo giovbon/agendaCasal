@@ -3,9 +3,9 @@
 Agenda de rotina diária para um casal. Visualização em gráfico de Gantt de 24 horas,
 duas contas (uma para cada pessoa) e eventos individuais ou do casal.
 
-- Backend em **Go** (biblioteca padrão apenas, sem dependências externas).
+- Backend em **Go**, com driver SQLite puro (sem cgo).
 - Frontend em HTML/CSS/JS puro, embutido no binário — sem build de frontend.
-- Dados em um único arquivo JSON.
+- Dados em um banco **SQLite** de arquivo único (`agenda.db`, modo WAL).
 
 ## Rodar
 
@@ -76,9 +76,15 @@ de dia vazio.
 
 ## Dados e backup
 
-Tudo fica em `data/agenda.json` (e a chave de assinatura das sessões em
-`data/secret`). Para backup, copie a pasta `data/`. Para recomeçar do zero, apague a
+Tudo fica em `data/agenda.db` (SQLite, modo WAL) e a chave de assinatura das sessões
+em `data/secret`. Para backup, com o app parado, copie a pasta `data/` inteira — ou
+use `sqlite3 data/agenda.db ".backup 'backup.db'"`. Para recomeçar do zero, apague a
 pasta `data/` e o app volta a pedir a criação das contas.
+
+**Migração do formato antigo:** se ainda existir um `data/agenda.json`, na primeira
+execução com o banco vazio o app importa tudo automaticamente (usuários, eventos,
+rotina marcada e consolidados financeiros). O JSON original **não é apagado** e fica
+como backup; depois de conferir os dados, pode removê-lo.
 
 Senhas são guardadas com PBKDF2-HMAC-SHA256 (120 mil iterações) e as sessões usam
 cookies assinados com HMAC-SHA256, válidos por 30 dias.
@@ -87,7 +93,7 @@ cookies assinados com HMAC-SHA256, válidos por 30 dias.
 
 ```
 main.go     servidor HTTP, arquivos estáticos embutidos
-store.go    persistência em JSON, cópia semanal da rotina
+store.go    persistência em SQLite, cópia semanal da rotina
 auth.go     hash de senha e cookies de sessão
 api.go      rotas e regras de permissão
 web/        index.html, styles.css, app.js

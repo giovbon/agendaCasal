@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -49,7 +50,7 @@ func main() {
 	mux.Handle("/", staticHandler(http.FS(sub)))
 
 	log.Printf("Nossa Agenda rodando em http://localhost:%s", port)
-	log.Printf("dados em ./%s/agenda.json", dataDir)
+	log.Printf("dados em %s", filepath.Join(dataDir, "agenda.db"))
 
 	// Chain: securityHeaders -> logRequests -> mux
 	handler := securityHeaders(logRequests(mux))
