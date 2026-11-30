@@ -887,6 +887,19 @@ let finMonthsCache = [];
 let finTotalsCache = [];
 let finDirty = false;
 
+// Sincronização incremental: guardamos o último estado conhecido do servidor
+// para enviar apenas o que mudou. Assim ninguém sobrescreve o mês inteiro.
+let finBaseRows = new Map();
+let finBaseTotals = new Map();
+let finUpdatedAt = '';
+let finSaveTimer = null;
+let finSaving = false;
+let finSaveAgain = false;
+let finPollTimer = null;
+let finGeneration = 0;
+const FIN_SAVE_DELAY = 450;
+const FIN_POLL_INTERVAL = 8000;
+
 const FIN_KINDS = ['conta', 'cartão', 'entrada', 'investimento', 'outros'];
 
 function fmtBRL(v) {
@@ -1059,16 +1072,23 @@ async function openFinModal(ym = null) {
 
   finCurrentYM = ym;
   finTotalsCache = [];
+  finBaseRows = new Map();
+  finBaseTotals = new Map();
+  finUpdatedAt = '';
+  cancelFinTimers();
 
   const { modal } = openModal($('#fin-modal-template').innerHTML, 'fin-modal', {
     overlayClass: 'fin-overlay',
     onClose: () => {
       document.removeEventListener('keydown', onFinKeydown);
+      cancelFinTimers();
       if (finTable) {
         try { finTable.destroy(); } catch (err) { /* tabela já destruída */ }
         finTable = null;
       }
       finDirty = false;
+      finSaving = false;
+      finSaveAgain = false;
     },
     beforeClose: () => !finDirty || confirm('Há alterações não salvas neste mês. Descartar?'),
   });
@@ -1137,6 +1157,7 @@ async function openFinModal(ym = null) {
 
   // carrega dados do mês
   await loadFinData(finCurrentYM);
+  finPollTimer = setInterval(pollFinMonth, FIN_POLL_INTERVAL);
 
   // --- Eventos da toolbar ---
   $$('[data-nav]', modal).forEach(b => {
@@ -1171,7 +1192,9 @@ function onFinKeydown(e) {
   if (!selected.length) return;
   e.preventDefault();
   if (!confirm(`Excluir ${selected.length} linha(s) selecionada(s)?`)) return;
+  const ids = selected.map(r => r.getData().id);
   Promise.all(selected.map(r => r.delete())).then(() => {
+    dropFinRowsFromTotals(ids);
     markFinDirty();
     updateFinTotals();
     if (!finIgnoreEdits) saveFinMonth(); // Auto-save
@@ -1217,8 +1240,10 @@ function onFinRowAction(e, cell) {
     return;
   }
   if (act === 'del') {
-    if (!confirm(`Excluir "${row.getData().label || 'esta linha'}"?`)) return;
+    const data = row.getData();
+    if (!confirm(`Excluir "${data.label || 'esta linha'}"?`)) return;
     row.delete().then(() => {
+      dropFinRowsFromTotals([data.id]);
       markFinDirty();
       updateFinTotals();
       if (!finIgnoreEdits) saveFinMonth(); // Auto-save
@@ -1237,28 +1262,71 @@ async function navigateFinMonth(dir) {
 }
 
 async function loadFinData(ym) {
+  finGeneration++;
   finCurrentYM = ym;
   const sub = $('#fin-modal-sub');
   if (sub) sub.textContent = capitalize(fmtYM(ym));
   populateMonthSelect(ym);
+  cancelFinSave();
 
-  finIgnoreEdits = true;
   try {
     const m = await api('/api/fin/' + encodeURIComponent(ym));
-    finTotalsCache = Array.isArray(m.totals) ? m.totals : [];
-    if (finTable) finTable.setData(m.rows || []);
+    applyFinData(m);
   } catch (err) {
     if (err.status !== 404) {
       toast(err.message);
       return;
     }
-    finTotalsCache = [];
-    if (finTable) finTable.setData([]);
+    applyFinData({ ym, rows: [], totals: [], updatedAt: '' });
+  }
+}
+
+// Aplica um consolidado vindo do servidor (carregamento inicial ou polling).
+function applyFinData(m) {
+  finIgnoreEdits = true;
+  try {
+    finTotalsCache = Array.isArray(m.totals) ? m.totals : [];
+    if (finTable) finTable.setData(m.rows || []);
   } finally {
     finIgnoreEdits = false;
   }
-  updateFinTotals(finTotalsCache);
+  finBaseRows = new Map(
+    (m.rows || []).map(r => [r.id, { date: r.date || '', label: r.label || '', kind: r.kind || '', value: Number(r.value) || 0 }]),
+  );
+  finBaseTotals = new Map(
+    (m.totals || []).map(t => [t.id, { label: t.label || '', rowIds: [...(t.rowIds || [])] }]),
+  );
+  finUpdatedAt = m.updatedAt || '';
+  updateFinTotals();
   setFinDirty(false);
+}
+
+function cancelFinSave() {
+  clearTimeout(finSaveTimer);
+  finSaveTimer = null;
+  finSaveAgain = false;
+}
+
+function cancelFinTimers() {
+  cancelFinSave();
+  clearInterval(finPollTimer);
+  finPollTimer = null;
+}
+
+// Busca mudanças feitas pela outra pessoa sem atrapalhar quem está editando.
+async function pollFinMonth() {
+  if (!finTable || !finCurrentYM || finDirty || finSaving || finSaveTimer) return;
+  if (typeof finTable.getEditedCells === 'function' && finTable.getEditedCells().length) return;
+  const ym = finCurrentYM;
+  try {
+    const m = await api('/api/fin/' + encodeURIComponent(ym));
+    if (ym !== finCurrentYM || finDirty || finSaving) return;
+    if ((m.updatedAt || '') === finUpdatedAt) return;
+    applyFinData(m);
+    toast('Finanças atualizadas com as mudanças da outra pessoa');
+  } catch (_) {
+    /* tenta de novo no próximo ciclo */
+  }
 }
 
 function valueFormatter(cell) {
@@ -1344,36 +1412,156 @@ function updateFinTotals(customTotals = finTotalsCache) {
       finTotalsCache = finTotalsCache.filter(x => x.id !== id);
       updateFinTotals();
       markFinDirty();
+      saveFinMonth(); // Auto-save
     });
   });
 }
 
-async function saveFinMonth() {
+function finRowData() {
+  if (!finTable) return [];
+  return finTable.getData().map(r => ({
+    id: r.id,
+    date: finCurrentYM ? clampFinDate(r.date || '', finCurrentYM) : (r.date || ''),
+    label: r.label || '',
+    kind: r.kind || '',
+    value: Number(r.value) || 0,
+  }));
+}
+
+function sameFinRow(a, b) {
+  return !!a && !!b && a.date === b.date && a.label === b.label &&
+    a.kind === b.kind && Number(a.value) === Number(b.value);
+}
+
+function sameFinTotal(a, b) {
+  if (!a || !b) return false;
+  const ra = a.rowIds || [];
+  const rb = b.rowIds || [];
+  return a.label === b.label && ra.length === rb.length && ra.every((id, i) => id === rb[i]);
+}
+
+// Compara a tabela com o último estado conhecido do servidor e devolve só as
+// diferenças. Linhas que nunca vimos (criadas pela outra pessoa) não entram
+// como exclusão, então nunca apagamos o trabalho de ninguém.
+function buildFinChanges() {
+  const rows = finRowData();
+  const current = new Map(rows.map(r => [r.id, r]));
+  const upsertRows = rows.filter(r => !sameFinRow(finBaseRows.get(r.id), r));
+  const deleteRows = [...finBaseRows.keys()].filter(id => !current.has(id));
+
+  const totals = (finTotalsCache || []).map(t => ({
+    id: t.id,
+    label: t.label || '',
+    rowIds: [...(t.rowIds || [])],
+  }));
+  const currentTotals = new Map(totals.map(t => [t.id, t]));
+  const upsertTotals = totals.filter(t => !sameFinTotal(finBaseTotals.get(t.id), t));
+  const deleteTotals = [...finBaseTotals.keys()].filter(id => !currentTotals.has(id));
+
+  return { rows: upsertRows, deleteRows, totals: upsertTotals, deleteTotals };
+}
+
+function hasFinChanges() {
+  const ch = buildFinChanges();
+  return ch.rows.length > 0 || ch.deleteRows.length > 0 || ch.totals.length > 0 || ch.deleteTotals.length > 0;
+}
+
+function setFinSavingLabel(text) {
+  const el = $('#fin-dirty');
+  if (el) el.textContent = text;
+}
+
+function saveFinMonth() {
   if (!finTable) return;
-  try {
-    const rows = finTable.getData().map(r => ({
-      id: r.id,
-      date: finCurrentYM ? clampFinDate(r.date || '', finCurrentYM) : (r.date || ''),
-      label: r.label,
-      kind: r.kind,
-      value: Number(r.value) || 0,
-    }));
-    const saved = await api('/api/fin/' + encodeURIComponent(finCurrentYM), {
-      method: 'PUT',
-      body: { rows, totals: finTotalsCache },
-    });
-    finTotalsCache = Array.isArray(saved.totals) ? saved.totals : finTotalsCache;
-    setFinDirty(false);
-    toast('Consolidado salvo');
-    await loadFinMonths();
-    await loadFinData(finCurrentYM);
-  } catch (err) {
-    toast(err.message);
+  setFinDirty(true);
+  setFinSavingLabel('Alterações não salvas');
+  clearTimeout(finSaveTimer);
+  finSaveTimer = setTimeout(flushFinSave, FIN_SAVE_DELAY);
+}
+
+async function flushFinSave() {
+  finSaveTimer = null;
+  if (!finTable || !finCurrentYM) return;
+  if (finSaving) {
+    finSaveAgain = true;
+    return;
   }
+
+  const ch = buildFinChanges();
+  if (!ch.rows.length && !ch.deleteRows.length && !ch.totals.length && !ch.deleteTotals.length) {
+    setFinDirty(false);
+    return;
+  }
+
+  const ym = finCurrentYM;
+  const gen = finGeneration;
+  finSaving = true;
+  setFinSavingLabel('Salvando…');
+  try {
+    const saved = await api('/api/fin/' + encodeURIComponent(ym) + '/sync', {
+      method: 'POST',
+      body: ch,
+    });
+    if (gen !== finGeneration || ym !== finCurrentYM) return;
+
+    finUpdatedAt = saved.updatedAt || finUpdatedAt;
+
+    // A base avança só com o que foi enviado; edições feitas enquanto o
+    // pedido estava no ar continuam pendentes.
+    ch.rows.forEach(r => finBaseRows.set(r.id, { date: r.date, label: r.label, kind: r.kind, value: r.value }));
+    ch.deleteRows.forEach(id => finBaseRows.delete(id));
+    ch.totals.forEach(t => finBaseTotals.set(t.id, { label: t.label, rowIds: [...t.rowIds] }));
+    ch.deleteTotals.forEach(id => finBaseTotals.delete(id));
+
+    if (hasFinChanges()) {
+      setFinDirty(true);
+      setFinSavingLabel('Alterações não salvas');
+      finSaveAgain = true;
+    } else {
+      finTotalsCache = Array.isArray(saved.totals) ? saved.totals : finTotalsCache;
+      finBaseTotals = new Map(
+        (saved.totals || []).map(t => [t.id, { label: t.label || '', rowIds: [...(t.rowIds || [])] }]),
+      );
+      updateFinTotals();
+      setFinDirty(false);
+    }
+  } catch (err) {
+    if (gen !== finGeneration) return;
+    setFinDirty(true);
+    setFinSavingLabel('Não foi possível salvar');
+    toast(err.message || 'Não foi possível salvar o consolidado');
+  } finally {
+    finSaving = false;
+    if (finSaveAgain) {
+      finSaveAgain = false;
+      setTimeout(flushFinSave, 300);
+    }
+  }
+}
+
+async function waitForFinSave(maxMs = 5000) {
+  const start = Date.now();
+  while (finSaving && Date.now() - start < maxMs) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+// Ao excluir uma linha, ela deixa de fazer parte das somas personalizadas.
+function dropFinRowsFromTotals(ids) {
+  const set = new Set(ids);
+  let changed = false;
+  finTotalsCache = finTotalsCache.map(t => {
+    const rowIds = (t.rowIds || []).filter(id => !set.has(id));
+    if (rowIds.length === (t.rowIds || []).length) return t;
+    changed = true;
+    return { ...t, rowIds };
+  });
+  return changed;
 }
 
 async function createNewFinMonth() {
   if (!confirmDiscardFin()) return;
+  cancelFinSave();
 
   const base = finCurrentYM ? parseYM(finCurrentYM) : new Date();
   const next = new Date(base.getFullYear(), base.getMonth() + 1, 1);
@@ -1447,6 +1635,7 @@ async function createNewFinMonth() {
 
 async function copyFinMonth() {
   if (!confirmDiscardFin()) return;
+  cancelFinSave();
   const months = finMonthsCache.map(m => m.ym).filter(m => m !== finCurrentYM);
   if (!months.length) { toast('Não há outro mês para copiar'); return; }
 
@@ -1487,24 +1676,28 @@ async function copyFinMonth() {
     const btn = $('button[type=submit]', form);
     btn.disabled = true;
     try {
+      // Espera o auto-save pendente terminar antes de substituir o mês.
+      cancelFinSave();
+      await waitForFinSave();
+      const targetYM = finCurrentYM;
       const src = await api('/api/fin/' + encodeURIComponent(from));
       const idMap = new Map();
       const rows = (src.rows || []).map(r => {
         const id = newID();
         idMap.set(r.id, id);
-        return { id, date: shiftFinDate(r.date, finCurrentYM), label: r.label, kind: r.kind, value: Number(r.value) || 0 };
+        return { id, date: shiftFinDate(r.date, targetYM), label: r.label, kind: r.kind, value: Number(r.value) || 0 };
       });
       const totals = (src.totals || []).map(t => ({
         id: newID(),
         label: t.label,
         rowIds: (t.rowIds || []).map(id => idMap.get(id)).filter(Boolean),
       }));
-      await api('/api/fin/' + encodeURIComponent(finCurrentYM), {
+      await api('/api/fin/' + encodeURIComponent(targetYM), {
         method: 'PUT',
         body: { rows, totals },
       });
       close();
-      await loadFinData(finCurrentYM);
+      await loadFinData(targetYM);
       toast('Lançamentos copiados');
     } catch (err) {
       errEl.textContent = err.message;
@@ -1517,6 +1710,9 @@ async function copyFinMonth() {
 async function deleteFinMonth() {
   if (!confirm(`Excluir o consolidado de ${fmtYM(finCurrentYM)}? Esta ação não pode ser desfeita.`)) return;
   try {
+    // Evita que um auto-save em andamento recrie o mês logo após a exclusão.
+    cancelFinSave();
+    await waitForFinSave();
     await api('/api/fin/' + encodeURIComponent(finCurrentYM), { method: 'DELETE' });
     toast('Mês excluído');
     await loadFinMonths();

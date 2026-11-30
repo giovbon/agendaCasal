@@ -115,6 +115,7 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/fin/{ym}", a.handleFinGet)
 	mux.HandleFunc("POST /api/fin", a.handleFinCreate)
 	mux.HandleFunc("PUT /api/fin/{ym}", a.handleFinSave)
+	mux.HandleFunc("POST /api/fin/{ym}/sync", a.handleFinSync)
 	mux.HandleFunc("DELETE /api/fin/{ym}", a.handleFinDelete)
 }
 
@@ -656,7 +657,7 @@ func (a *App) handleFinCreate(w http.ResponseWriter, r *http.Request) {
 		YM:        in.YM,
 		Rows:      []FinRow{},
 		Totals:    []FinTotal{},
-		UpdatedAt: time.Now().Format(time.RFC3339),
+		UpdatedAt: time.Now().Format(time.RFC3339Nano),
 	}
 
 	if in.CopyFrom != "" {
@@ -772,10 +773,89 @@ func (a *App) handleFinSave(w http.ResponseWriter, r *http.Request) {
 		YM:        ym,
 		Rows:      rows,
 		Totals:    totals,
-		UpdatedAt: time.Now().Format(time.RFC3339),
+		UpdatedAt: time.Now().Format(time.RFC3339Nano),
 	}
 
 	saved, err := a.store.SaveFinMonth(m)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+// cleanIDs normaliza, remove vazios e repete ids.
+func cleanIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// handleFinSync aplica apenas o que mudou no mês. Diferente de handleFinSave,
+// não substitui o consolidado inteiro: assim duas pessoas podem editar em
+// paralelo sem apagar os lançamentos uma da outra.
+func (a *App) handleFinSync(w http.ResponseWriter, r *http.Request) {
+	if _, ok := a.me(w, r); !ok {
+		return
+	}
+	ym := r.PathValue("ym")
+	if !ymRe.MatchString(ym) {
+		writeErr(w, http.StatusBadRequest, "mês inválido")
+		return
+	}
+
+	var in FinChanges
+	if err := decodeBody(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	rows := make([]FinRow, 0, len(in.Rows))
+	for _, fr := range in.Rows {
+		id := strings.TrimSpace(fr.ID)
+		if id == "" {
+			id = newID()
+		}
+		val := fr.Value
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			val = 0
+		}
+		rows = append(rows, FinRow{
+			ID:    id,
+			Date:  finDateForMonth(strings.TrimSpace(fr.Date), ym, false),
+			Label: strings.TrimSpace(fr.Label),
+			Kind:  strings.TrimSpace(fr.Kind),
+			Value: val,
+		})
+	}
+
+	totals := make([]FinTotal, 0, len(in.Totals))
+	for _, ft := range in.Totals {
+		id := strings.TrimSpace(ft.ID)
+		if id == "" {
+			id = newID()
+		}
+		totals = append(totals, FinTotal{
+			ID:     id,
+			Label:  strings.TrimSpace(ft.Label),
+			RowIDs: cleanIDs(ft.RowIDs),
+		})
+	}
+
+	saved, err := a.store.ApplyFinChanges(ym, FinChanges{
+		Rows:         rows,
+		DeleteRows:   cleanIDs(in.DeleteRows),
+		Totals:       totals,
+		DeleteTotals: cleanIDs(in.DeleteTotals),
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

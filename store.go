@@ -925,6 +925,125 @@ func (s *Store) SaveFinMonth(m FinMonth) (FinMonth, error) {
 	return cloneFinMonth(m), nil
 }
 
+// FinChanges é um conjunto de alterações incrementais em um consolidado.
+// Cada operação afeta apenas os itens citados; nada mais do mês é apagado.
+type FinChanges struct {
+	Rows         []FinRow   `json:"rows"`
+	DeleteRows   []string   `json:"deleteRows"`
+	Totals       []FinTotal `json:"totals"`
+	DeleteTotals []string   `json:"deleteTotals"`
+}
+
+func finMonthRowIDs(q queryer, ym string) (map[string]bool, error) {
+	rows, err := q.Query(`SELECT id FROM fin_rows WHERE ym = ?`, ym)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// ApplyFinChanges aplica somente as alterações enviadas pelo cliente. Duas
+// pessoas podem editar o mesmo mês ao mesmo tempo sem que uma apague o que a
+// outra criou: cada linha/soma é gravada pelo seu próprio id.
+func (s *Store) ApplyFinChanges(ym string, ch FinChanges) (FinMonth, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return FinMonth{}, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().Format(time.RFC3339Nano)
+	if _, err := tx.Exec(`INSERT INTO fin_months(ym, updated_at) VALUES(?, ?)
+		ON CONFLICT(ym) DO UPDATE SET updated_at = excluded.updated_at`, ym, now); err != nil {
+		return FinMonth{}, err
+	}
+
+	for _, id := range ch.DeleteRows {
+		if _, err := tx.Exec(`DELETE FROM fin_rows WHERE id = ? AND ym = ?`, id, ym); err != nil {
+			return FinMonth{}, err
+		}
+		if _, err := tx.Exec(`DELETE FROM fin_total_rows WHERE row_id = ? AND total_id IN
+			(SELECT id FROM fin_totals WHERE ym = ?)`, id, ym); err != nil {
+			return FinMonth{}, err
+		}
+	}
+
+	for _, r := range ch.Rows {
+		// O WHERE impede que um id colidido em outro mês seja movido para cá.
+		if _, err := tx.Exec(`INSERT INTO fin_rows(id, ym, date, label, kind, value)
+			VALUES(?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET date = excluded.date, label = excluded.label,
+				kind = excluded.kind, value = excluded.value
+			WHERE fin_rows.ym = excluded.ym`,
+			r.ID, ym, r.Date, r.Label, r.Kind, r.Value); err != nil {
+			return FinMonth{}, err
+		}
+	}
+
+	for _, id := range ch.DeleteTotals {
+		if _, err := tx.Exec(`DELETE FROM fin_totals WHERE id = ? AND ym = ?`, id, ym); err != nil {
+			return FinMonth{}, err
+		}
+	}
+
+	validRows, err := finMonthRowIDs(tx, ym)
+	if err != nil {
+		return FinMonth{}, err
+	}
+	for _, t := range ch.Totals {
+		var owner string
+		err := tx.QueryRow(`SELECT ym FROM fin_totals WHERE id = ?`, t.ID).Scan(&owner)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if _, err := tx.Exec(`INSERT INTO fin_totals(id, ym, label) VALUES(?, ?, ?)`, t.ID, ym, t.Label); err != nil {
+				return FinMonth{}, err
+			}
+		case err != nil:
+			return FinMonth{}, err
+		case owner != ym:
+			// id de outro mês: ignora em vez de mexer nos dados dele.
+			continue
+		default:
+			if _, err := tx.Exec(`UPDATE fin_totals SET label = ? WHERE id = ?`, t.Label, t.ID); err != nil {
+				return FinMonth{}, err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM fin_total_rows WHERE total_id = ?`, t.ID); err != nil {
+			return FinMonth{}, err
+		}
+		for i, rid := range t.RowIDs {
+			if !validRows[rid] {
+				continue
+			}
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO fin_total_rows(total_id, row_id, pos)
+				VALUES(?, ?, ?)`, t.ID, rid, i); err != nil {
+				return FinMonth{}, err
+			}
+		}
+	}
+
+	m, ok, err := loadFinMonth(tx, ym)
+	if err != nil {
+		return FinMonth{}, err
+	}
+	if !ok {
+		return FinMonth{}, errors.New("consolidado não encontrado")
+	}
+	if err := tx.Commit(); err != nil {
+		return FinMonth{}, err
+	}
+	return m, nil
+}
+
 func (s *Store) DeleteFinMonth(ym string) error {
 	tx, err := s.db.Begin()
 	if err != nil {

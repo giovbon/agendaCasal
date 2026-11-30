@@ -330,6 +330,103 @@ func TestFinMonthCRUD(t *testing.T) {
 	}
 }
 
+// Duas pessoas editando o mesmo mês ao mesmo tempo não podem apagar o que a
+// outra lançou: cada sync grava só os itens que mudaram.
+func TestApplyFinChangesKeepsParallelWork(t *testing.T) {
+	s := newTestStore(t)
+
+	if _, err := s.CreateFinMonth(FinMonth{
+		YM:   "2026-11",
+		Rows: []FinRow{{ID: "r1", Date: "2026-11-01", Label: "Aluguel", Kind: "conta", Value: -1000}},
+	}); err != nil {
+		t.Fatalf("CreateFinMonth: %v", err)
+	}
+
+	// Pessoa A lança uma despesa.
+	if _, err := s.ApplyFinChanges("2026-11", FinChanges{Rows: []FinRow{
+		{ID: "r2", Date: "2026-11-05", Label: "Mercado", Kind: "conta", Value: -200},
+	}}); err != nil {
+		t.Fatalf("sync A (linha): %v", err)
+	}
+
+	// Pessoa B, com a tela desatualizada, lança outra despesa e uma soma.
+	if _, err := s.ApplyFinChanges("2026-11", FinChanges{
+		Rows:   []FinRow{{ID: "r3", Date: "2026-11-07", Label: "Luz", Kind: "conta", Value: -150}},
+		Totals: []FinTotal{{ID: "t3", Label: "Contas da B", RowIDs: []string{"r3"}}},
+	}); err != nil {
+		t.Fatalf("sync B: %v", err)
+	}
+
+	// A soma da pessoa A não pode apagar a soma da B.
+	if _, err := s.ApplyFinChanges("2026-11", FinChanges{
+		Totals: []FinTotal{{ID: "t2", Label: "Mercado", RowIDs: []string{"r2"}}},
+	}); err != nil {
+		t.Fatalf("sync A (soma): %v", err)
+	}
+
+	got, ok := s.FinMonth("2026-11")
+	if !ok {
+		t.Fatal("consolidado sumiu")
+	}
+	rowIDs := map[string]bool{}
+	for _, r := range got.Rows {
+		rowIDs[r.ID] = true
+	}
+	if len(got.Rows) != 3 || !rowIDs["r1"] || !rowIDs["r2"] || !rowIDs["r3"] {
+		t.Fatalf("linhas perdidas no trabalho paralelo: %+v", got.Rows)
+	}
+	totalIDs := map[string]bool{}
+	for _, tt := range got.Totals {
+		totalIDs[tt.ID] = true
+	}
+	if len(got.Totals) != 2 || !totalIDs["t2"] || !totalIDs["t3"] {
+		t.Fatalf("somas perdidas no trabalho paralelo: %+v", got.Totals)
+	}
+
+	// Atualizar uma linha existente não duplica nem mexe nas demais.
+	updated, err := s.ApplyFinChanges("2026-11", FinChanges{Rows: []FinRow{
+		{ID: "r2", Date: "2026-11-05", Label: "Mercado", Kind: "conta", Value: -250},
+	}})
+	if err != nil {
+		t.Fatalf("sync atualização: %v", err)
+	}
+	if len(updated.Rows) != 3 {
+		t.Fatalf("atualização alterou a quantidade de linhas: %+v", updated.Rows)
+	}
+	for _, r := range updated.Rows {
+		if r.ID == "r2" && r.Value != -250 {
+			t.Errorf("valor de r2 não atualizou: %+v", r)
+		}
+	}
+
+	// Excluir uma linha remove a referência das somas, sem apagar as somas.
+	got, err = s.ApplyFinChanges("2026-11", FinChanges{DeleteRows: []string{"r3"}})
+	if err != nil {
+		t.Fatalf("sync exclusão: %v", err)
+	}
+	if len(got.Rows) != 2 {
+		t.Fatalf("linhas após exclusão = %d, esperava 2", len(got.Rows))
+	}
+	for _, tt := range got.Totals {
+		if tt.ID == "t3" && len(tt.RowIDs) != 0 {
+			t.Errorf("soma t3 ainda aponta para a linha excluída: %+v", tt)
+		}
+		if tt.ID == "t2" && len(tt.RowIDs) != 1 {
+			t.Errorf("soma t2 foi afetada pela exclusão de outra linha: %+v", tt)
+		}
+	}
+
+	// Sync em mês inexistente cria o consolidado.
+	if _, err := s.ApplyFinChanges("2027-02", FinChanges{Rows: []FinRow{
+		{ID: "rx", Date: "2027-02-01", Label: "Novo", Value: 1},
+	}}); err != nil {
+		t.Fatalf("sync em mês novo: %v", err)
+	}
+	if _, ok := s.FinMonth("2027-02"); !ok {
+		t.Error("sync não criou o mês novo")
+	}
+}
+
 func TestDataDirWithSpaces(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "com espaço", "dados")
 	s, err := NewStore(dir)

@@ -2,6 +2,12 @@
 
 ## Não lançado
 
+### Finanças — uso simultâneo
+- ✅ **Corrigido: lançamentos e somas que sumiam**. O auto-save enviava o mês inteiro e o servidor substituía tudo; quem salvava por último apagava o que a outra pessoa tinha lançado. Agora o cliente envia só o que mudou (`POST /api/fin/{ym}/sync`) e o servidor grava item por item, sem tocar no restante do mês.
+- ✅ **Auto-save serializado**: as alterações são agrupadas (debounce) e só um envio fica em andamento por vez, evitando que respostas fora de ordem restaurem dados antigos.
+- ✅ **Atualização automática**: enquanto o financeiro está aberto, a tela busca mudanças da outra pessoa a cada 8s (somente quando não há edição pendente).
+- ✅ **Excluir linha** também remove a referência dela das somas personalizadas, sem apagar as somas.
+
 ### Armazenamento — SQLite
 - ✅ **Banco SQLite**: os dados saíram do `agenda.json` para `data/agenda.db` (arquivo único, modo WAL, transações e integridade referencial).
 - ✅ **Migração automática**: na primeira execução, se o banco estiver vazio e houver um `agenda.json`, tudo é importado (usuários, eventos, rotina marcada e consolidados financeiros). O JSON original é mantido como backup.
