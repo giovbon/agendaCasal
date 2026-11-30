@@ -121,7 +121,7 @@
       <div class="gantt" id="gantt"></div>
     </section>
 
-    <p class="hint">Clique em um horário vazio para criar · clique em um evento para editar</p>
+    <section class="dayload" id="dayload" aria-label="Resumo do dia: tempo ocupado e livre"></section>
   </main>
 </div>
 
@@ -134,8 +134,19 @@
     <div class="fin-head-title">
       <h2>Consolidado Financeiro</h2>
       <p class="modal-sub" id="fin-modal-sub">Mês selecionado</p>
+      <span class="fin-dirty" id="fin-dirty" hidden>Alterações não salvas</span>
     </div>
-    
+
+    <div class="fin-month-nav">
+      <button class="btn-icon" data-nav="-1" aria-label="Mês anterior">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg>
+      </button>
+      <select id="fin-month-select" aria-label="Mês do consolidado"></select>
+      <button class="btn-icon" data-nav="1" aria-label="Próximo mês">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"></path></svg>
+      </button>
+    </div>
+
     <div class="fin-actions">
       <button class="btn" id="fin-new-month">Novo mês</button>
       <button class="btn" id="fin-copy-month">Copiar</button>
@@ -147,32 +158,15 @@
     </div>
   </header>
 
-  <div class="fin-toolbar">
-    <div class="fin-month-nav">
-      <button class="btn-icon" data-nav="-1" aria-label="Mês anterior">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg>
-      </button>
-      <select id="fin-month-select" aria-label="Mês do consolidado"></select>
-      <button class="btn-icon" data-nav="1" aria-label="Próximo mês">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"></path></svg>
-      </button>
-    </div>
-    <span class="fin-dirty" id="fin-dirty" hidden>Alterações não salvas</span>
-  </div>
-
   <div class="fin-body">
     <div class="fin-table-wrap">
       <div id="fin-table"></div>
     </div>
-    <div class="fin-totals" id="fin-totals"></div>
-  </div>
-
-  <footer class="fin-foot">
-    <button type="button" class="btn btn-dashed" id="fin-add-total">Nova soma</button>
-    <div class="fin-foot-right">
-       <!-- Botão Salvar removido, auto-save ativado -->
+    <div class="fin-summary">
+      <div class="fin-totals" id="fin-totals"></div>
+      <button type="button" class="btn btn-dashed" id="fin-add-total">Nova soma</button>
     </div>
-  </footer>
+  </div>
 </div>
 
 <!-- Template para adicionar/editar linha -->

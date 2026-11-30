@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -568,6 +569,43 @@ func (a *App) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 
 var ymRe = regexp.MustCompile(`^\d{4}-\d{2}$`)
 
+// finMonthRange devolve o primeiro e o último dia do mês YYYY-MM.
+func finMonthRange(ym string) (string, string) {
+	first := ym + "-01"
+	t, err := time.Parse("2006-01", ym)
+	if err != nil {
+		return first, first
+	}
+	last := time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	return first, last
+}
+
+// finDateForMonth garante que a data pertence ao consolidado do mês.
+// Datas vazias ou inválidas viram o primeiro dia; datas de outros meses são
+// limitadas ao primeiro/último dia (ou, em cópias, mantêm o dia quando possível).
+func finDateForMonth(date, ym string, keepDay bool) string {
+	first, last := finMonthRange(ym)
+	d, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return first
+	}
+	iso := d.Format("2006-01-02")
+	if iso[:7] == ym {
+		return iso
+	}
+	if keepDay {
+		day := d.Day()
+		if lastT, err := time.Parse("2006-01-02", last); err == nil && day > lastT.Day() {
+			day = lastT.Day()
+		}
+		return fmt.Sprintf("%s-%02d", ym, day)
+	}
+	if iso < first {
+		return first
+	}
+	return last
+}
+
 func (a *App) handleFinList(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.me(w, r); !ok {
 		return
@@ -637,7 +675,7 @@ func (a *App) handleFinCreate(w http.ResponseWriter, r *http.Request) {
 			idMap[r.ID] = nid
 			m.Rows = append(m.Rows, FinRow{
 				ID:    nid,
-				Date:  r.Date,
+				Date:  finDateForMonth(r.Date, in.YM, true),
 				Label: r.Label,
 				Kind:  r.Kind,
 				Value: r.Value,
@@ -693,10 +731,7 @@ func (a *App) handleFinSave(w http.ResponseWriter, r *http.Request) {
 			id = newID()
 		}
 		validIDs[id] = true
-		date := strings.TrimSpace(fr.Date)
-		if date == "" {
-			date = ym + "-01"
-		}
+		date := finDateForMonth(strings.TrimSpace(fr.Date), ym, false)
 		label := strings.TrimSpace(fr.Label)
 		kind := strings.TrimSpace(fr.Kind)
 		val := fr.Value

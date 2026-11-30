@@ -49,6 +49,15 @@ const fmtDuration = (start, end) => {
   return `${m}m`;
 };
 
+const fmtMin = (total) => {
+  const m = Math.max(0, Math.round(total));
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  if (h && r) return `${h}h${r}m`;
+  if (h) return `${h}h`;
+  return `${r}m`;
+};
+
 class ApiError extends Error {
   constructor(message, status) {
     super(message);
@@ -169,6 +178,7 @@ function render() {
   renderWho();
   renderBanner();
   renderGantt();
+  renderDayLoad();
 }
 
 function renderWho() {
@@ -352,6 +362,81 @@ function renderGantt() {
   fitOutsideLabels();
   if (sameDate && prevScroll > 0) g.scrollLeft = prevScroll;
   else requestAnimationFrame(scrollToRelevant);
+}
+
+/* ============================================================
+   resumo do dia — ocupado x livre
+   ============================================================ */
+
+function mergeIntervals(intervals) {
+  const list = intervals
+    .map(([s, e]) => [Math.max(0, Math.min(1440, s)), Math.max(0, Math.min(1440, e))])
+    .filter(([s, e]) => e > s)
+    .sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [s, e] of list) {
+    const last = merged[merged.length - 1];
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
+    else merged.push([s, e]);
+  }
+  return merged;
+}
+
+// Considera só a rotina do usuário logado + os eventos do casal.
+function renderDayLoad() {
+  const el = $('#dayload');
+  if (!el) return;
+
+  const toIntervals = (events) => events.map((e) => [toMin(e.start), toMin(e.end)]);
+  const personal = mergeIntervals(
+    toIntervals(state.events.filter((e) => e.category === 'individual' && e.userId === state.me.id))
+  );
+  const couple = mergeIntervals(toIntervals(state.events.filter((e) => e.category === 'casal')));
+  const busy = mergeIntervals([...personal, ...couple]);
+
+  const sum = (list) => list.reduce((acc, [s, e]) => acc + (e - s), 0);
+  const mineMin = sum(personal);
+  const coupleMin = sum(couple);
+  const busyMin = sum(busy);
+  const freeMin = Math.max(0, 1440 - busyMin);
+
+  const segments = (list, cls, label) =>
+    list
+      .map(([s, e]) => {
+        const left = (s / 1440) * 100;
+        const width = ((e - s) / 1440) * 100;
+        const title = `${label} · ${fromMin(s)}–${fromMin(e)}`;
+        return `<span class="load-seg ${cls}" style="left:${left.toFixed(4)}%;width:${width.toFixed(4)}%" title="${esc(title)}"></span>`;
+      })
+      .join('');
+
+  const stats = [];
+  if (mineMin > 0) {
+    stats.push(
+      `<span class="load-stat"><span class="load-swatch c${state.me.color}"></span>Você <b>${fmtMin(mineMin)}</b></span>`
+    );
+  }
+  if (coupleMin > 0) {
+    stats.push(`<span class="load-stat"><span class="load-swatch c2"></span>Casal <b>${fmtMin(coupleMin)}</b></span>`);
+  }
+  stats.push(`<span class="load-stat"><span class="load-swatch free"></span>Livre <b>${fmtMin(freeMin)}</b></span>`);
+
+  let marker = '';
+  if (state.date === todayStr()) {
+    const now = new Date();
+    const pct = ((now.getHours() * 60 + now.getMinutes()) / 1440) * 100;
+    marker = `<span class="load-now" style="left:${pct.toFixed(4)}%"></span>`;
+  }
+
+  el.innerHTML = `
+    <div class="load-head">
+      <span class="load-title">Ocupado ${fmtMin(busyMin)}</span>
+      <div class="load-stats">${stats.join('')}</div>
+    </div>
+    <div class="load-track" role="img" aria-label="Linha das 24 horas: ${fmtMin(busyMin)} ocupado e ${fmtMin(freeMin)} livre">
+      ${segments(couple, 'c2 couple', 'Casal')}${segments(personal, `c${state.me.color} personal`, 'Você')}${marker}
+    </div>
+    <div class="load-scale"><span>00h</span><span>06h</span><span>12h</span><span>18h</span><span>24h</span></div>`;
 }
 
 /* ============================================================
@@ -832,6 +917,86 @@ function fmtFinDate(dateStr) {
   return `${dayNum} ${wd}`;
 }
 
+// Limites de data permitidos no consolidado de um mês (YYYY-MM).
+function finMonthBounds(ym) {
+  const d = parseYM(ym);
+  const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  return { min: `${ym}-01`, max: `${ym}-${pad(last)}` };
+}
+
+function finDateInMonth(dateStr, ym) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(dateStr || '') && dateStr.slice(0, 7) === ym;
+}
+
+// Traz uma data para dentro do mês, limitando ao primeiro/último dia.
+function clampFinDate(dateStr, ym) {
+  const { min, max } = finMonthBounds(ym);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) return min;
+  if (dateStr < min) return min;
+  if (dateStr > max) return max;
+  return dateStr;
+}
+
+// Preserva o dia do mês ao levar uma data para outro consolidado (cópia).
+function shiftFinDate(dateStr, ym) {
+  const { max } = finMonthBounds(ym);
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(dateStr || '') ? Number(dateStr.slice(8, 10)) : 1;
+  const last = Number(max.slice(8, 10));
+  return `${ym}-${pad(Math.min(Math.max(day, 1), last))}`;
+}
+
+// editor de data inline: um clique na célula abre o seletor nativo
+function dateCellEditor(cell, onRendered, success, cancel) {
+  const input = document.createElement('input');
+  input.type = 'date';
+  input.className = 'tabulator-editor fin-date-editor';
+  const current = cell.getValue() || '';
+  input.value = finCurrentYM && current ? clampFinDate(current, finCurrentYM) : current;
+  if (finCurrentYM) {
+    const { min, max } = finMonthBounds(finCurrentYM);
+    input.min = min;
+    input.max = max;
+  }
+  let done = false;
+
+  const commit = (value) => {
+    if (done) return;
+    if (value && finCurrentYM && !finDateInMonth(String(value), finCurrentYM)) {
+      toast(`A data deve estar em ${capitalize(fmtYM(finCurrentYM))}`);
+      done = true;
+      cancel();
+      return;
+    }
+    done = true;
+    if (String(value || '') === String(cell.getValue() || '')) cancel();
+    else success(value);
+  };
+  const abort = () => {
+    if (done) return;
+    done = true;
+    cancel();
+  };
+
+  onRendered(() => {
+    input.focus({ preventScroll: true });
+    try { if (input.showPicker) input.showPicker(); } catch (err) { /* precisa de gesto do usuário */ }
+  });
+
+  input.addEventListener('change', () => commit(input.value));
+  input.addEventListener('blur', () => commit(input.value));
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commit(input.value);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      abort();
+    }
+  });
+
+  return input;
+}
+
 function ymNow() {
   const d = new Date();
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
@@ -927,8 +1092,9 @@ async function openFinModal(ym = null) {
       {
         title: 'Data',
         field: 'date',
-        width: 80,
+        width: 100,
         formatter: (cell) => fmtFinDate(cell.getValue()),
+        editor: dateCellEditor,
         sorter: 'string',
         headerFilter: false,
         cellEdited: onCellEdited,
@@ -991,7 +1157,6 @@ async function openFinModal(ym = null) {
   $('#fin-copy-month', modal).addEventListener('click', copyFinMonth);
   $('#fin-delete-month', modal).addEventListener('click', deleteFinMonth);
   $('#fin-add-total', modal).addEventListener('click', () => openFinTotalModal(null));
-  $('#fin-save', modal).addEventListener('click', saveFinMonth);
 
   document.addEventListener('keydown', onFinKeydown);
 }
@@ -1158,7 +1323,7 @@ function updateFinTotals(customTotals = finTotalsCache) {
         <span class="fin-total-value negative">${fmtBRL(sumNeg)}</span>
       </div>
       <div class="fin-total-chip fin-total-main-chip">
-        <span class="fin-total-label">Saldo líquido</span>
+        <span class="fin-total-label">Líquido</span>
         <span class="fin-total-value ${(sumPos + sumNeg) >= 0 ? 'positive' : 'negative'}">${fmtBRL(sumPos + sumNeg)}</span>
       </div>
     </div>
@@ -1190,6 +1355,7 @@ async function saveFinMonth() {
   try {
     const rows = finTable.getData().map(r => ({
       id: r.id,
+      date: finCurrentYM ? clampFinDate(r.date || '', finCurrentYM) : (r.date || ''),
       label: r.label,
       kind: r.kind,
       value: Number(r.value) || 0,
@@ -1328,7 +1494,7 @@ async function copyFinMonth() {
       const rows = (src.rows || []).map(r => {
         const id = newID();
         idMap.set(r.id, id);
-        return { id, label: r.label, kind: r.kind, value: Number(r.value) || 0 };
+        return { id, date: shiftFinDate(r.date, finCurrentYM), label: r.label, kind: r.kind, value: Number(r.value) || 0 };
       });
       const totals = (src.totals || []).map(t => ({
         id: newID(),
@@ -1384,13 +1550,20 @@ function openFinRowModal(rowData = null, isEdit = false) {
     return finCurrentYM + '-01';
   };
 
+  const dateInput = $('#fin-row-date', modal);
+  if (finCurrentYM) {
+    const { min, max } = finMonthBounds(finCurrentYM);
+    dateInput.min = min;
+    dateInput.max = max;
+  }
+
   if (rowData) {
-    $('#fin-row-date', modal).value = rowData.date || defaultRowDate();
+    dateInput.value = finCurrentYM ? clampFinDate(rowData.date || '', finCurrentYM) : (rowData.date || defaultRowDate());
     $('#fin-row-label', modal).value = rowData.label || '';
     $('#fin-row-value', modal).value = rowData.value !== undefined ? rowData.value : '';
     form.dataset.id = rowData.id || '';
   } else {
-    $('#fin-row-date', modal).value = defaultRowDate();
+    dateInput.value = defaultRowDate();
   }
 
   form.addEventListener('submit', async (e) => {
@@ -1401,6 +1574,8 @@ function openFinRowModal(rowData = null, isEdit = false) {
     const label = fd.get('label').trim();
     const value = Number(fd.get('value'));
     if (!date) return showErr('Informe a data.');
+    if (finCurrentYM && !finDateInMonth(date, finCurrentYM))
+      return showErr(`A data deve estar em ${capitalize(fmtYM(finCurrentYM))}.`);
     if (!label) return showErr('Informe a descrição.');
     if (Number.isNaN(value)) return showErr('Informe um valor válido.');
 
