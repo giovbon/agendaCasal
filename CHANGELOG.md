@@ -4,15 +4,23 @@
 
 ### Core Fixes:
 - ✅ **Agenda - Linha do "agora"**: Adicionado `position: relative` ao `.gantt` e `.gantt-inner` para correção da posição da linha vermelha do horário atual.
-- ✅ **Finanças - Tema escuro**: Adicionado fundo escuro (`var(--bg)`) ao header `.fin-head` e correção de layout da toolbar.
-- ✅ **Finanças - Coluna Data**: Implementada coluna "Data" com formatação `DD mmm` (ex: 29 nov) e calendário nativo.
-- ✅ **CSP**: Adicionado `'unsafe-inline'` ao `style-src` para permitir estilos inline (barras e linha vermelha do 'agora').
+- ✅ **Finanças - Tema escuro**: Adicionado `!important` ao `style-src` e ajustes de layout para evitar conflito com CSS do Tabulator.
+- ✅ **Finanças - Layout compacto**: Remoção do filtro de descrição, remoção da coluna categoria e compactação das linhas da tabela financeira para exibir mais registros.
+- ✅ **Auto-save**: Implementado auto-save para todas as operações financeiras (linhas, duplicações, exclusões e somas).
 
-### Melhorias de UI:
-- 📱 **Mobile**: Layouts responsivos para telas ≤ 640px (toolbar, totais, footer).
-- 🖼️ **Dark Theme**: Consistência visual entre agenda e finanças com paleta escura completa.
-- 🖱️ **Performance**: Otimizações de scroll e renderização do Gantt.
+### Layout e UI:
+- ✅ **Toolbar consolidada**: Botões consolidados na primeira linha para liberar espaço de conteúdo.
+- ✅ **Layout compacto**: Linhas mais finas (32px de altura) com padding ajustado para exibir mais registros.
+- ✅ **Mobile responsive**: Layouts otimizados para telas menores com layout adaptável.
+- ✅ **Espaço máximo**: Footer e header compactados para maximizar área de conteúdo.
 
 ### Desenvolvimento:
-- ✅ **Debug**: Remoção de console.log debug no renderGantt.
-- ✅ **Código**: Correções de cálculo de posição de cliques e formatação de datas.
+- ✅ **CSP fix**: Adicionado `'unsafe-inline'` ao `style-src` para permitir estilos inline (barras e linha vermelha do 'agora').
+- ✅ **Debug clean**: Remoção de console.log debug no renderGantt.
+- ✅ **Código limpo**: Estrutura modular e consistente em todos os arquivos.
+
+### Arquivos principais afetados:
+- `web/index.html` - Reorganização da estrutura do modal financeiro.
+- `web/app.js` - Lógica de auto-save e atualização de UI.
+- `web/styles.css` - Reorganização completa do CSS financeiro com tema escuro consistente.
+- `main.go` - Atualização do CSP para permitir estilos inline.
