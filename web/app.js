@@ -1387,7 +1387,6 @@ function openFinRowModal(rowData = null, isEdit = false) {
   if (rowData) {
     $('#fin-row-date', modal).value = rowData.date || defaultRowDate();
     $('#fin-row-label', modal).value = rowData.label || '';
-    $('#fin-row-kind', modal).value = rowData.kind || '';
     $('#fin-row-value', modal).value = rowData.value !== undefined ? rowData.value : '';
     form.dataset.id = rowData.id || '';
   } else {
@@ -1400,7 +1399,6 @@ function openFinRowModal(rowData = null, isEdit = false) {
     const fd = new FormData(form);
     const date = String(fd.get('date') || '').trim();
     const label = fd.get('label').trim();
-    const kind = fd.get('kind').trim();
     const value = Number(fd.get('value'));
     if (!date) return showErr('Informe a data.');
     if (!label) return showErr('Informe a descrição.');
@@ -1415,7 +1413,7 @@ function openFinRowModal(rowData = null, isEdit = false) {
         id: form.dataset.id || newID(),
         date,
         label,
-        kind,
+        kind: (rowData && rowData.kind) || '',
         value,
       };
       if (finTable) {

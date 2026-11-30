@@ -876,7 +876,20 @@ body {
   font-variant-numeric: tabular-nums;
 }
 .fin-table-wrap .tabulator-row.tabulator-selected {
-  background: color-mix(in srgb, var(--c0) 15%, transparent) !important;
+  background: rgba(76, 102, 232, 0.25) !important;
+  color: #ffffff !important;
+}
+.fin-table-wrap .tabulator-row.tabulator-selected .tabulator-cell {
+  color: #ffffff !important;
+}
+.fin-table-wrap .tabulator-cell.tabulator-editing {
+  background: #1e1e1e !important;
+  color: #ffffff !important;
+  border: 1px solid var(--c0) !important;
+}
+.fin-table-wrap .tabulator-cell.tabulator-editing input {
+  background: #1e1e1e !important;
+  color: #ffffff !important;
 }
 
 /* Estilos para células editáveis */
