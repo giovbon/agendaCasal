@@ -895,6 +895,9 @@ let finUpdatedAt = '';
 let finSaveTimer = null;
 let finSaving = false;
 let finSaveAgain = false;
+// Cada gravação bem-sucedida avança esta sequência. O polling usa o valor para
+// descartar respostas que começaram antes de um save e poderiam reverter a tela.
+let finSaveSeq = 0;
 let finPollTimer = null;
 let finGeneration = 0;
 const FIN_SAVE_DELAY = 450;
@@ -1248,15 +1251,23 @@ function onFinRowAction(e, cell) {
 
   if (act === 'confirm') {
     const d = row.getData();
-    Promise.resolve(row.update({ ...d, provisional: false })).then(() => {
+    (async () => {
+      await row.update({ ...d, provisional: false });
       // `provisional` não é uma coluna: o Tabulator não redesenha as células
-      // sozinho, então forçamos a reformatação para sumir o selo e o "≈".
-      row.reformat();
+      // sozinho. Mesmo se o redesenho falhar, o resumo precisa ser recalculado.
+      try {
+        row.reformat();
+      } catch (_) {
+        /* o próximo render natural refaz a linha */
+      }
+      // O rodapé (bottomCalc) só recalcula quando uma célula muda. Como o
+      // `provisional` não é coluna, recalculamos os totais explicitamente.
+      if (finTable && typeof finTable.recalc === 'function') finTable.recalc();
       markFinDirty();
       updateFinTotals();
       if (!finIgnoreEdits) saveFinMonth(true); // Confirmação grava na hora
       toast('Lançamento confirmado');
-    });
+    })().catch((err) => toast(err.message || 'Não foi possível confirmar o lançamento'));
     return;
   }
   if (act === 'edit') {
@@ -1356,9 +1367,13 @@ async function pollFinMonth() {
   if (!finTable || !finCurrentYM || finDirty || finSaving || finSaveTimer) return;
   if (typeof finTable.getEditedCells === 'function' && finTable.getEditedCells().length) return;
   const ym = finCurrentYM;
+  const seq = finSaveSeq;
   try {
     const m = await api('/api/fin/' + encodeURIComponent(ym));
     if (ym !== finCurrentYM || finDirty || finSaving) return;
+    // Se uma gravação aconteceu enquanto este GET estava no ar, a resposta pode
+    // ser anterior à confirmação e reverter o saldo na tela. Descarta.
+    if (seq !== finSaveSeq) return;
     if ((m.updatedAt || '') === finUpdatedAt) return;
     applyFinData(m);
     toast('Finanças atualizadas com as mudanças da outra pessoa');
@@ -1575,6 +1590,7 @@ async function flushFinSave() {
     if (gen !== finGeneration || ym !== finCurrentYM) return;
 
     finUpdatedAt = saved.updatedAt || finUpdatedAt;
+    finSaveSeq++;
 
     // A base avança só com o que foi enviado; edições feitas enquanto o
     // pedido estava no ar continuam pendentes.
@@ -1588,6 +1604,7 @@ async function flushFinSave() {
     ch.deleteRows.forEach(id => finBaseRows.delete(id));
     ch.totals.forEach(t => finBaseTotals.set(t.id, { label: t.label, rowIds: [...t.rowIds] }));
     ch.deleteTotals.forEach(id => finBaseTotals.delete(id));
+    updateFinTotals();
 
     if (hasFinChanges()) {
       setFinDirty(true);
@@ -1867,7 +1884,19 @@ function openFinRowModal(rowData = null, isEdit = false) {
       };
       if (finTable) {
         if (isEdit && form.dataset.id) {
-          finTable.updateData([{ id: form.dataset.id, ...row }]);
+          await finTable.updateData([{ id: form.dataset.id, ...row }]);
+          // `provisional` não é uma coluna: o Tabulator atualiza o dado mas não
+          // redesenha o selo, o ≈ nem o botão de confirmar. Força a linha.
+          const rowComp = finTable.getRow(form.dataset.id);
+          if (rowComp) {
+            try {
+              rowComp.reformat();
+            } catch (_) {
+              /* o resumo abaixo já reflete o novo estado */
+            }
+            // `provisional` também afeta o bottomCalc da coluna Valor.
+            if (typeof finTable.recalc === 'function') finTable.recalc();
+          }
         } else {
           finTable.addRow(row);
         }

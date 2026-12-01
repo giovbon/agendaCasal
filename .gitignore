@@ -1,3 +1,4 @@
 data/
 agenda
 *.exe
+node_modules/

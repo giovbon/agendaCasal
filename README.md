@@ -112,3 +112,15 @@ back/auth.go    hash de senha e cookies de sessão
 back/api.go     rotas e regras de permissão
 web/            index.html, styles.css, app.js
 ```
+
+## Testes
+
+```bash
+go test ./...   # backend
+npm install     # uma vez, para instalar o jsdom
+npm test        # fluxo de provisões no front-end (confirmação, edição e resumo)
+```
+
+Os testes do front-end carregam o `app.js` e o Tabulator reais em um DOM
+simulado e garantem que o resumo muda imediatamente ao confirmar ou editar uma
+provisão, sem precisar recarregar a página.

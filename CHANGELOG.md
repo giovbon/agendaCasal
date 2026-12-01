@@ -11,7 +11,9 @@
 ### Finanças — Provisões
 - ✅ **Valor previsto**: cada linha pode ser marcada como provisão, guardando o melhor valor estimado. Na tabela, provisões aparecem com `≈` e o selo “previsto”.
 - ✅ **Totais separados**: `Entradas` e `Saídas` somam apenas valores confirmados; quando há provisões, aparecem os chips `A confirmar` (líquido previsto) e `Saldo previsto` (confirmado + provisões).
-- ✅ **Confirmação em um clique**: o botão ✓ transforma a provisão em lançamento confirmado, mantendo o valor editável.
+- ✅ **Confirmação em um clique**: o botão ✓ transforma a provisão em lançamento confirmado, mantendo o valor editável. O resumo (`Entradas`, `Saídas`, `Saldo previsto`) e o rodapé da coluna `Valor` são recalculados na hora, inclusive ao confirmar vários seguidos.
+- ✅ **Resumo sem refresh**: editar uma linha para provisão (ou voltar) também atualiza o resumo imediatamente. Respostas atrasadas do polling são descartadas para não reverter uma confirmação recente.
+- ✅ **Testes de front-end**: `npm test` cobre confirmação, edição e múltiplas confirmações usando o `app.js` e o Tabulator reais em DOM simulado.
 - ✅ **Visão anual**: provisões ficam de fora dos gráficos e indicadores, com aviso da quantidade e do valor excluído.
 - ✅ **Persistência e cópia**: a marca é preservada no SQLite (com migração automática), no sync incremental e ao copiar meses.
 

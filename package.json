@@ -1,0 +1,11 @@
+{
+  "name": "agenda-casal-web-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/finance.test.js",
+    "test:web": "node --test tests/finance.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}
