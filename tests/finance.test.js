@@ -121,18 +121,15 @@ async function createHarness(initialRows) {
     },
     async confirm(id) {
       const real = table.getRow(id);
-      this.lastReformats = 0;
-      const row = {
-        getData: () => real.getData(),
-        update: (data) => real.update(data),
-        reformat: () => {
-          this.lastReformats++;
-          real.reformat();
-        },
+      this.lastRedraws = 0;
+      const originalRedraw = table.redraw.bind(table);
+      table.redraw = (...args) => {
+        this.lastRedraws++;
+        return originalRedraw(...args);
       };
       const btn = w.document.createElement('button');
       btn.dataset.finAct = 'confirm';
-      const cell = { getRow: () => row };
+      const cell = { getRow: () => real };
       w.eval('onFinRowAction')({ target: btn }, cell);
       await wait(50);
     },
@@ -164,7 +161,7 @@ test('confirmar uma provisão recalcula o resumo sem recarregar', async (t) => {
   await h.confirm('r2');
 
   assert.equal(h.row('r2').provisional, false);
-  assert.ok(h.lastReformats >= 1, 'a linha precisa ser redesenhada para sumir o selo/≈');
+  assert.ok(h.lastRedraws >= 1, 'a linha precisa ser redesenhada para sumir o selo/≈');
   assert.ok(h.totals().includes(`Saídas ${h.money(-180)}`), h.totals());
   assert.doesNotMatch(h.totals(), /Saldo previsto/);
   assert.doesNotMatch(h.totals(), /Confirmar/);

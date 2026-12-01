@@ -1254,15 +1254,10 @@ function onFinRowAction(e, cell) {
     (async () => {
       await row.update({ ...d, provisional: false });
       // `provisional` não é uma coluna: o Tabulator não redesenha as células
-      // sozinho. Mesmo se o redesenho falhar, o resumo precisa ser recalculado.
-      try {
-        row.reformat();
-      } catch (_) {
-        /* o próximo render natural refaz a linha */
+      // sozinho. Usa redraw forçado para garantir que selo, ≈ e botão sumam.
+      if (finTable && typeof finTable.redraw === 'function') {
+        finTable.redraw(true);
       }
-      // O rodapé (bottomCalc) só recalcula quando uma célula muda. Como o
-      // `provisional` não é coluna, recalculamos os totais explicitamente.
-      if (finTable && typeof finTable.recalc === 'function') finTable.recalc();
       markFinDirty();
       updateFinTotals();
       if (!finIgnoreEdits) saveFinMonth(true); // Confirmação grava na hora
@@ -1886,16 +1881,9 @@ function openFinRowModal(rowData = null, isEdit = false) {
         if (isEdit && form.dataset.id) {
           await finTable.updateData([{ id: form.dataset.id, ...row }]);
           // `provisional` não é uma coluna: o Tabulator atualiza o dado mas não
-          // redesenha o selo, o ≈ nem o botão de confirmar. Força a linha.
-          const rowComp = finTable.getRow(form.dataset.id);
-          if (rowComp) {
-            try {
-              rowComp.reformat();
-            } catch (_) {
-              /* o resumo abaixo já reflete o novo estado */
-            }
-            // `provisional` também afeta o bottomCalc da coluna Valor.
-            if (typeof finTable.recalc === 'function') finTable.recalc();
+          // redesenha o selo, o ≈ nem o botão de confirmar. Usa redraw forçado.
+          if (typeof finTable.redraw === 'function') {
+            finTable.redraw(true);
           }
         } else {
           finTable.addRow(row);
