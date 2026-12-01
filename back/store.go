@@ -1,4 +1,4 @@
-package main
+package back
 
 import (
 	"crypto/rand"
@@ -39,11 +39,12 @@ type Event struct {
 
 // FinRow é um lançamento de um consolidado mensal.
 type FinRow struct {
-	ID    string  `json:"id"`
-	Date  string  `json:"date"` // YYYY-MM-DD
-	Label string  `json:"label"`
-	Kind  string  `json:"kind"`  // categoria livre (ex.: conta, cartão, entrada)
-	Value float64 `json:"value"` // pode ser negativo
+	ID          string  `json:"id"`
+	Date        string  `json:"date"` // YYYY-MM-DD
+	Label       string  `json:"label"`
+	Kind        string  `json:"kind"`        // categoria livre (ex.: conta, cartão, entrada)
+	Value       float64 `json:"value"`       // pode ser negativo
+	Provisional bool    `json:"provisional"` // true = valor previsto, ainda não confirmado
 }
 
 // FinTotal é uma soma personalizada sobre linhas escolhidas do mês.
@@ -114,12 +115,13 @@ var schemaStatements = []string{
 		updated_at TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE TABLE IF NOT EXISTS fin_rows (
-		id    TEXT PRIMARY KEY,
-		ym    TEXT NOT NULL REFERENCES fin_months(ym) ON DELETE CASCADE,
-		date  TEXT NOT NULL DEFAULT '',
-		label TEXT NOT NULL DEFAULT '',
-		kind  TEXT NOT NULL DEFAULT '',
-		value REAL NOT NULL DEFAULT 0
+		id          TEXT PRIMARY KEY,
+		ym          TEXT NOT NULL REFERENCES fin_months(ym) ON DELETE CASCADE,
+		date        TEXT NOT NULL DEFAULT '',
+		label       TEXT NOT NULL DEFAULT '',
+		kind        TEXT NOT NULL DEFAULT '',
+		value       REAL NOT NULL DEFAULT 0,
+		provisional INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_fin_rows_ym ON fin_rows(ym)`,
 	`CREATE TABLE IF NOT EXISTS fin_totals (
@@ -178,6 +180,9 @@ func (s *Store) setup(dir string) error {
 			return fmt.Errorf("criando o schema: %w", err)
 		}
 	}
+	if err := s.migrate(); err != nil {
+		return err
+	}
 
 	var n int
 	if err := s.db.QueryRow(`SELECT
@@ -211,6 +216,30 @@ func (s *Store) setup(dir string) error {
 		return fmt.Errorf("importando %s: %w", legacy, err)
 	}
 	return nil
+}
+
+// migrate adiciona colunas criadas depois do schema inicial.
+// CREATE TABLE IF NOT EXISTS não altera tabelas que já existem.
+func (s *Store) migrate() error {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('fin_rows')
+		WHERE name = 'provisional'`).Scan(&n); err != nil {
+		return fmt.Errorf("verificando fin_rows.provisional: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE fin_rows ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("adicionando fin_rows.provisional: %w", err)
+	}
+	return nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (s *Store) importLegacy(path string) error {
@@ -251,8 +280,8 @@ func (s *Store) importLegacy(path string) error {
 			return err
 		}
 		for _, r := range m.Rows {
-			if _, err := tx.Exec(`INSERT OR REPLACE INTO fin_rows(id, ym, date, label, kind, value)
-				VALUES(?, ?, ?, ?, ?, ?)`, r.ID, m.YM, r.Date, r.Label, r.Kind, r.Value); err != nil {
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO fin_rows(id, ym, date, label, kind, value, provisional)
+				VALUES(?, ?, ?, ?, ?, ?, ?)`, r.ID, m.YM, r.Date, r.Label, r.Kind, r.Value, boolInt(r.Provisional)); err != nil {
 				return err
 			}
 		}
@@ -717,7 +746,7 @@ func cloneFinMonth(m FinMonth) FinMonth {
 }
 
 func finMonthRows(q queryer, ym string) ([]FinRow, error) {
-	rows, err := q.Query(`SELECT id, date, label, kind, value FROM fin_rows WHERE ym = ? ORDER BY rowid`, ym)
+	rows, err := q.Query(`SELECT id, date, label, kind, value, provisional FROM fin_rows WHERE ym = ? ORDER BY rowid`, ym)
 	if err != nil {
 		return nil, err
 	}
@@ -725,9 +754,11 @@ func finMonthRows(q queryer, ym string) ([]FinRow, error) {
 	out := make([]FinRow, 0, 8)
 	for rows.Next() {
 		var r FinRow
-		if err := rows.Scan(&r.ID, &r.Date, &r.Label, &r.Kind, &r.Value); err != nil {
+		var provisional int
+		if err := rows.Scan(&r.ID, &r.Date, &r.Label, &r.Kind, &r.Value, &provisional); err != nil {
 			return nil, err
 		}
+		r.Provisional = provisional != 0
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -846,8 +877,8 @@ func insertFinMonth(tx *sql.Tx, m FinMonth) error {
 		return err
 	}
 	for _, r := range m.Rows {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO fin_rows(id, ym, date, label, kind, value)
-			VALUES(?, ?, ?, ?, ?, ?)`, r.ID, m.YM, r.Date, r.Label, r.Kind, r.Value); err != nil {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO fin_rows(id, ym, date, label, kind, value, provisional)
+			VALUES(?, ?, ?, ?, ?, ?, ?)`, r.ID, m.YM, r.Date, r.Label, r.Kind, r.Value, boolInt(r.Provisional)); err != nil {
 			return err
 		}
 	}
@@ -979,12 +1010,12 @@ func (s *Store) ApplyFinChanges(ym string, ch FinChanges) (FinMonth, error) {
 
 	for _, r := range ch.Rows {
 		// O WHERE impede que um id colidido em outro mês seja movido para cá.
-		if _, err := tx.Exec(`INSERT INTO fin_rows(id, ym, date, label, kind, value)
-			VALUES(?, ?, ?, ?, ?, ?)
+		if _, err := tx.Exec(`INSERT INTO fin_rows(id, ym, date, label, kind, value, provisional)
+			VALUES(?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET date = excluded.date, label = excluded.label,
-				kind = excluded.kind, value = excluded.value
+				kind = excluded.kind, value = excluded.value, provisional = excluded.provisional
 			WHERE fin_rows.ym = excluded.ym`,
-			r.ID, ym, r.Date, r.Label, r.Kind, r.Value); err != nil {
+			r.ID, ym, r.Date, r.Label, r.Kind, r.Value, boolInt(r.Provisional)); err != nil {
 			return FinMonth{}, err
 		}
 	}

@@ -54,6 +54,19 @@ evento para editar.
 - Você só pode **criar/editar/excluir** os seus eventos individuais e os do **casal**.
 - Eventos individuais da outra pessoa abrem em modo somente leitura.
 
+### Finanças
+
+O botão **Finanças** abre o consolidado do mês: lançamentos com data e valor
+(negativo = saída), somas personalizadas e uma visão anual.
+
+Quando o valor ainda não é certo, marque a linha como **Valor previsto
+(provisão)**. A linha continua guardando a melhor estimativa, mas:
+
+- `Entradas` e `Saídas` somam apenas valores confirmados;
+- os chips **A confirmar** e **Saldo previsto** mostram o impacto das provisões;
+- o botão ✓ na linha confirma o lançamento (o valor segue editável);
+- a visão anual ignora provisões, avisando quantas ficaram de fora.
+
 ### Rotina automática
 
 Ao abrir um dia pela primeira vez, se ele estiver vazio, o sistema copia os eventos do
@@ -92,9 +105,10 @@ cookies assinados com HMAC-SHA256, válidos por 30 dias.
 ## Estrutura
 
 ```
-main.go     servidor HTTP, arquivos estáticos embutidos
-store.go    persistência em SQLite, cópia semanal da rotina
-auth.go     hash de senha e cookies de sessão
-api.go      rotas e regras de permissão
-web/        index.html, styles.css, app.js
+main.go         entrypoint: embute o front-end e inicia o backend
+back/server.go  servidor HTTP, middlewares e arquivos estáticos
+back/store.go   persistência em SQLite, cópia semanal da rotina
+back/auth.go    hash de senha e cookies de sessão
+back/api.go     rotas e regras de permissão
+web/            index.html, styles.css, app.js
 ```

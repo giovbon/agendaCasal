@@ -1125,6 +1125,7 @@ async function openFinModal(ym = null) {
         editor: 'input',
         minWidth: 120,
         widthGrow: 4,
+        formatter: labelFormatter,
         cellEdited: onCellEdited,
       },
       {
@@ -1136,7 +1137,7 @@ async function openFinModal(ym = null) {
         editorParams: { step: 0.01 },
         width: 132,
         cellEdited: onCellEdited,
-        bottomCalc: 'sum',
+        bottomCalc: confirmedSumCalc,
         bottomCalcFormatter: sumFormatter,
       },
       {
@@ -1145,7 +1146,7 @@ async function openFinModal(ym = null) {
         headerSort: false,
         headerFilter: false,
         hozAlign: 'center',
-        width: 92,
+        width: 118,
         resizable: false,
         formatter: actionsFormatter,
         cellClick: onFinRowAction,
@@ -1207,8 +1208,26 @@ function kindFormatter(cell) {
   return `<span class="fin-kind">${esc(v)}</span>`;
 }
 
-function actionsFormatter() {
+function labelFormatter(cell) {
+  const data = cell.getRow().getData();
+  const badge = data.provisional ? '<span class="fin-prov-badge">previsto</span>' : '';
+  return `<span class="fin-row-cell"><span class="fin-row-label">${esc(data.label || '')}</span>${badge}</span>`;
+}
+
+// Soma apenas os lançamentos confirmados: o rodapé da coluna é o "realizado".
+function confirmedSumCalc(values, data) {
+  return (data || []).reduce((acc, r) => (r.provisional ? acc : acc + (Number(r.value) || 0)), 0);
+}
+
+function actionsFormatter(cell) {
+  const provisional = !!cell.getRow().getData().provisional;
+  const confirmBtn = provisional
+    ? `<button type="button" class="btn-icon" data-fin-act="confirm" title="Confirmar lançamento" aria-label="Confirmar lançamento">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>
+      </button>`
+    : '';
   return `<div class="fin-row-actions">
+      ${confirmBtn}
       <button type="button" class="btn-icon" data-fin-act="edit" title="Editar" aria-label="Editar">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
       </button>
@@ -1227,6 +1246,19 @@ function onFinRowAction(e, cell) {
   const row = cell.getRow();
   const act = btn.dataset.finAct;
 
+  if (act === 'confirm') {
+    const d = row.getData();
+    Promise.resolve(row.update({ ...d, provisional: false })).then(() => {
+      // `provisional` não é uma coluna: o Tabulator não redesenha as células
+      // sozinho, então forçamos a reformatação para sumir o selo e o "≈".
+      row.reformat();
+      markFinDirty();
+      updateFinTotals();
+      if (!finIgnoreEdits) saveFinMonth(true); // Confirmação grava na hora
+      toast('Lançamento confirmado');
+    });
+    return;
+  }
   if (act === 'edit') {
     openFinRowModal(row.getData(), true);
     return;
@@ -1291,7 +1323,13 @@ function applyFinData(m) {
     finIgnoreEdits = false;
   }
   finBaseRows = new Map(
-    (m.rows || []).map(r => [r.id, { date: r.date || '', label: r.label || '', kind: r.kind || '', value: Number(r.value) || 0 }]),
+    (m.rows || []).map(r => [r.id, {
+      date: r.date || '',
+      label: r.label || '',
+      kind: r.kind || '',
+      value: Number(r.value) || 0,
+      provisional: !!r.provisional,
+    }]),
   );
   finBaseTotals = new Map(
     (m.totals || []).map(t => [t.id, { label: t.label || '', rowIds: [...(t.rowIds || [])] }]),
@@ -1332,8 +1370,9 @@ async function pollFinMonth() {
 function valueFormatter(cell) {
   const v = Number(cell.getValue());
   if (Number.isNaN(v)) return '—';
+  const prov = !!cell.getRow().getData().provisional;
   const cls = v > 0 ? 'fin-value-positive' : (v < 0 ? 'fin-value-negative' : 'fin-value-zero');
-  return `<span class="${cls}">${fmtBRL(v)}</span>`;
+  return `<span class="${cls}${prov ? ' fin-value-provisional' : ''}">${prov ? '≈ ' : ''}${fmtBRL(v)}</span>`;
 }
 
 function sumFormatter(cell) {
@@ -1358,22 +1397,34 @@ function updateFinTotals(customTotals = finTotalsCache) {
   const data = finTable ? finTable.getData() : [];
   const byId = new Map(data.map(r => [r.id, r]));
 
-  // Totais automáticos (soma de todas as linhas por sinal)
-  let sumPos = 0, sumNeg = 0;
+  // Totais confirmados (sem provisões) e o impacto das provisões à parte.
+  let sumPos = 0, sumNeg = 0, provPos = 0, provNeg = 0, provCount = 0;
   data.forEach(r => {
     const v = Number(r.value);
-    if (v > 0) sumPos += v;
-    else if (v < 0) sumNeg += v;
+    if (r.provisional) {
+      provCount++;
+      if (v > 0) provPos += v;
+      else if (v < 0) provNeg += v;
+    } else if (v > 0) {
+      sumPos += v;
+    } else if (v < 0) {
+      sumNeg += v;
+    }
   });
+  const provNet = provPos + provNeg;
+  const projected = sumPos + sumNeg + provNet;
 
   // Chips das somas personalizadas
   const chips = (customTotals || []).map(t => {
-    const sum = (t.rowIds || []).reduce((acc, rid) => acc + (Number(byId.get(rid)?.value) || 0), 0);
+    const selected = (t.rowIds || []).map(rid => byId.get(rid)).filter(Boolean);
+    const sum = selected.reduce((acc, r) => acc + (Number(r.value) || 0), 0);
+    const hasProv = selected.some(r => r.provisional);
     const cls = sum > 0 ? 'positive' : (sum < 0 ? 'negative' : '');
+    const title = hasProv ? ' title="Inclui valores previstos"' : '';
     return `
-      <div class="fin-total-chip" data-total-id="${esc(t.id)}">
+      <div class="fin-total-chip" data-total-id="${esc(t.id)}"${title}>
         <span class="fin-total-label">${esc(t.label)}</span>
-        <span class="fin-total-value ${cls}">${fmtBRL(sum)}</span>
+        <span class="fin-total-value ${cls}">${hasProv ? '≈ ' : ''}${fmtBRL(sum)}</span>
         <div class="fin-total-actions">
           <button type="button" class="btn-icon" data-edit-total title="Editar" aria-label="Editar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg></button>
           <button type="button" class="btn-icon" data-del-total title="Excluir" aria-label="Excluir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg></button>
@@ -1381,8 +1432,20 @@ function updateFinTotals(customTotals = finTotalsCache) {
       </div>`;
   }).join('');
 
+  const provisionChips = provCount ? `
+      <div class="fin-total-chip fin-total-main-chip fin-total-provisional"
+           title="Entradas previstas: ${fmtBRL(provPos)} · Saídas previstas: ${fmtBRL(provNeg)}">
+        <span class="fin-total-label">Confirmar</span>
+        <span class="fin-total-value ${provNet > 0 ? 'positive' : provNet < 0 ? 'negative' : ''}">≈ ${fmtBRL(provNet)}</span>
+      </div>
+      <div class="fin-total-chip fin-total-main-chip fin-total-projected"
+           title="Confirmado + provisões">
+        <span class="fin-total-label">Saldo previsto</span>
+        <span class="fin-total-value ${projected > 0 ? 'positive' : projected < 0 ? 'negative' : ''}">${fmtBRL(projected)}</span>
+      </div>` : '';
+
   wrap.innerHTML = `
-    <div class="fin-totals-main">
+    <div class="fin-totals-main${provCount ? ' has-provisions' : ''}">
       <div class="fin-total-chip fin-total-main-chip">
         <span class="fin-total-label">Entradas</span>
         <span class="fin-total-value positive">${fmtBRL(sumPos)}</span>
@@ -1391,7 +1454,7 @@ function updateFinTotals(customTotals = finTotalsCache) {
         <span class="fin-total-label">Saídas</span>
         <span class="fin-total-value negative">${fmtBRL(sumNeg)}</span>
       </div>
-
+      ${provisionChips}
     </div>
     ${chips ? `<div class="fin-totals-custom">${chips}</div>` : ''}`;
 
@@ -1425,12 +1488,14 @@ function finRowData() {
     label: r.label || '',
     kind: r.kind || '',
     value: Number(r.value) || 0,
+    provisional: !!r.provisional,
   }));
 }
 
 function sameFinRow(a, b) {
   return !!a && !!b && a.date === b.date && a.label === b.label &&
-    a.kind === b.kind && Number(a.value) === Number(b.value);
+    a.kind === b.kind && Number(a.value) === Number(b.value) &&
+    !!a.provisional === !!b.provisional;
 }
 
 function sameFinTotal(a, b) {
@@ -1471,11 +1536,16 @@ function setFinSavingLabel(text) {
   if (el) el.textContent = text;
 }
 
-function saveFinMonth() {
+function saveFinMonth(immediate = false) {
   if (!finTable) return;
   setFinDirty(true);
   setFinSavingLabel('Alterações não salvas');
   clearTimeout(finSaveTimer);
+  if (immediate) {
+    finSaveTimer = null;
+    flushFinSave();
+    return;
+  }
   finSaveTimer = setTimeout(flushFinSave, FIN_SAVE_DELAY);
 }
 
@@ -1508,7 +1578,13 @@ async function flushFinSave() {
 
     // A base avança só com o que foi enviado; edições feitas enquanto o
     // pedido estava no ar continuam pendentes.
-    ch.rows.forEach(r => finBaseRows.set(r.id, { date: r.date, label: r.label, kind: r.kind, value: r.value }));
+    ch.rows.forEach(r => finBaseRows.set(r.id, {
+      date: r.date,
+      label: r.label,
+      kind: r.kind,
+      value: r.value,
+      provisional: !!r.provisional,
+    }));
     ch.deleteRows.forEach(id => finBaseRows.delete(id));
     ch.totals.forEach(t => finBaseTotals.set(t.id, { label: t.label, rowIds: [...t.rowIds] }));
     ch.deleteTotals.forEach(id => finBaseTotals.delete(id));
@@ -1685,7 +1761,7 @@ async function copyFinMonth() {
       const rows = (src.rows || []).map(r => {
         const id = newID();
         idMap.set(r.id, id);
-        return { id, date: shiftFinDate(r.date, targetYM), label: r.label, kind: r.kind, value: Number(r.value) || 0 };
+        return { id, date: shiftFinDate(r.date, targetYM), label: r.label, kind: r.kind, value: Number(r.value) || 0, provisional: !!r.provisional };
       });
       const totals = (src.totals || []).map(t => ({
         id: newID(),
@@ -1745,6 +1821,7 @@ function openFinRowModal(rowData = null, isEdit = false) {
   };
 
   const dateInput = $('#fin-row-date', modal);
+  const provisionalInput = $('#fin-row-provisional', modal);
   if (finCurrentYM) {
     const { min, max } = finMonthBounds(finCurrentYM);
     dateInput.min = min;
@@ -1755,6 +1832,7 @@ function openFinRowModal(rowData = null, isEdit = false) {
     dateInput.value = finCurrentYM ? clampFinDate(rowData.date || '', finCurrentYM) : (rowData.date || defaultRowDate());
     $('#fin-row-label', modal).value = rowData.label || '';
     $('#fin-row-value', modal).value = rowData.value !== undefined ? rowData.value : '';
+    provisionalInput.checked = !!rowData.provisional;
     form.dataset.id = rowData.id || '';
   } else {
     dateInput.value = defaultRowDate();
@@ -1767,6 +1845,7 @@ function openFinRowModal(rowData = null, isEdit = false) {
     const date = String(fd.get('date') || '').trim();
     const label = fd.get('label').trim();
     const value = Number(fd.get('value'));
+    const provisional = !!fd.get('provisional');
     if (!date) return showErr('Informe a data.');
     if (finCurrentYM && !finDateInMonth(date, finCurrentYM))
       return showErr(`A data deve estar em ${capitalize(fmtYM(finCurrentYM))}.`);
@@ -1784,6 +1863,7 @@ function openFinRowModal(rowData = null, isEdit = false) {
         label,
         kind: (rowData && rowData.kind) || '',
         value,
+        provisional,
       };
       if (finTable) {
         if (isEdit && form.dataset.id) {
@@ -1825,7 +1905,7 @@ function openFinTotalModal(totalData = null) {
 
   // preenche opções com as linhas da tabela atual
   const rows = finTable ? finTable.getData() : [];
-  select.innerHTML = rows.map(r => `<option value="${esc(r.id)}">${esc(r.label)} (${fmtBRL(r.value)})</option>`).join('');
+  select.innerHTML = rows.map(r => `<option value="${esc(r.id)}">${r.provisional ? '≈ ' : ''}${esc(r.label)} (${fmtBRL(r.value)})</option>`).join('');
 
   if (totalData) {
     $('#fin-total-label', modal).value = totalData.label || '';
@@ -1887,6 +1967,7 @@ function finYearData(year) {
   }));
   const days = new Map();
   let monthsWithData = 0;
+  const provisions = { count: 0, net: 0 };
 
   for (const m of finMonthsCache) {
     if (!m || !m.ym || Number(String(m.ym).slice(0, 4)) !== year) continue;
@@ -1896,6 +1977,12 @@ function finYearData(year) {
     for (const row of m.rows || []) {
       const value = Number(row.value);
       if (!Number.isFinite(value) || value === 0) continue;
+      // Provisões ficam fora do anual: são expectativas, não valores realizados.
+      if (row.provisional) {
+        provisions.count++;
+        provisions.net += value;
+        continue;
+      }
       hasData = true;
 
       const date = /^\d{4}-\d{2}-\d{2}$/.test(row.date || '') ? row.date : fallbackDate;
@@ -1929,7 +2016,7 @@ function finYearData(year) {
     { entradas: 0, saidas: 0, saldo: 0 },
   );
 
-  return { year, months, days, totals, monthsWithData };
+  return { year, months, days, totals, monthsWithData, provisions };
 }
 
 function fmtAxisBRL(value) {
@@ -2032,7 +2119,7 @@ function renderFinYearChart(el, data) {
     : '';
 
   const emptyMsg = empty
-    ? `<text class="yc-empty" x="${W / 2}" y="${T + plotH / 3}" text-anchor="middle">Nenhum lançamento em ${year}</text>`
+    ? `<text class="yc-empty" x="${W / 2}" y="${T + plotH / 3}" text-anchor="middle">${data.provisions && data.provisions.count ? `Nenhum lançamento confirmado em ${year}` : `Nenhum lançamento em ${year}`}</text>`
     : '';
 
   el.innerHTML = `<svg class="year-chart${compact ? ' compact' : ''}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(`Entradas e saídas por mês em ${year}`)}">
@@ -2225,7 +2312,14 @@ async function openFinYearModal(ym = null) {
 
   const draw = () => {
     const data = finYearData(year);
+    const prov = data.provisions;
     $('#fin-year-sub', modal).textContent = `Entradas, saídas e mapa de calor de ${year}`;
+    const chartSub = $('.year-card-sub', modal);
+    if (chartSub) {
+      chartSub.textContent = prov.count
+        ? `Cada barra soma os lançamentos confirmados. ${prov.count} ${prov.count === 1 ? 'provisão fica' : 'provisões ficam'} fora do anual (${fmtBRL(prov.net)}).`
+        : 'Cada barra soma os lançamentos do consolidado mensal.';
+    }
     $('#fin-year-select', modal).innerHTML = finYearOptions(year);
     renderFinYearKpis($('#fin-year-kpis', modal), data);
     renderFinYearChart($('#fin-year-chart', modal), data);

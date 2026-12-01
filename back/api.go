@@ -1,4 +1,4 @@
-package main
+package back
 
 import (
 	"encoding/json"
@@ -675,11 +675,12 @@ func (a *App) handleFinCreate(w http.ResponseWriter, r *http.Request) {
 			nid := newID()
 			idMap[r.ID] = nid
 			m.Rows = append(m.Rows, FinRow{
-				ID:    nid,
-				Date:  finDateForMonth(r.Date, in.YM, true),
-				Label: r.Label,
-				Kind:  r.Kind,
-				Value: r.Value,
+				ID:          nid,
+				Date:        finDateForMonth(r.Date, in.YM, true),
+				Label:       r.Label,
+				Kind:        r.Kind,
+				Value:       r.Value,
+				Provisional: r.Provisional,
 			})
 		}
 		for _, t := range src.Totals {
@@ -740,11 +741,12 @@ func (a *App) handleFinSave(w http.ResponseWriter, r *http.Request) {
 			val = 0
 		}
 		rows = append(rows, FinRow{
-			ID:    id,
-			Date:  date,
-			Label: label,
-			Kind:  kind,
-			Value: val,
+			ID:          id,
+			Date:        date,
+			Label:       label,
+			Kind:        kind,
+			Value:       val,
+			Provisional: fr.Provisional,
 		})
 	}
 
@@ -829,11 +831,12 @@ func (a *App) handleFinSync(w http.ResponseWriter, r *http.Request) {
 			val = 0
 		}
 		rows = append(rows, FinRow{
-			ID:    id,
-			Date:  finDateForMonth(strings.TrimSpace(fr.Date), ym, false),
-			Label: strings.TrimSpace(fr.Label),
-			Kind:  strings.TrimSpace(fr.Kind),
-			Value: val,
+			ID:          id,
+			Date:        finDateForMonth(strings.TrimSpace(fr.Date), ym, false),
+			Label:       strings.TrimSpace(fr.Label),
+			Kind:        strings.TrimSpace(fr.Kind),
+			Value:       val,
+			Provisional: fr.Provisional,
 		})
 	}
 

@@ -173,6 +173,29 @@ body {
 .field select:hover { border-color: color-mix(in srgb, var(--line) 60%, var(--muted)); }
 .field select:focus { outline: none; border-color: var(--text); background: var(--surface); box-shadow: var(--ring); }
 
+/* checkbox de provisão (fora do .field para não herdar o input de 42px) */
+.field-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  cursor: pointer;
+}
+.field-check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--c2);
+  cursor: pointer;
+}
+.field-check span { display: flex; flex-direction: column; gap: 2px; }
+.field-check strong { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.field-check small { font-size: 11.5px; line-height: 1.35; color: var(--muted); }
+
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
 .seg {
@@ -1078,6 +1101,23 @@ body {
 .fin-value-positive { color: #50c878; font-weight: 600; }
 .fin-value-negative { color: #ff8172; font-weight: 600; }
 .fin-value-zero { color: #a0a0a0; }
+.fin-value-provisional { font-style: italic; font-weight: 500; opacity: .82; }
+
+/* marca de valor previsto na descrição */
+.fin-row-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fin-row-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fin-prov-badge {
+  flex: none;
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px dashed color-mix(in srgb, var(--c2) 55%, var(--line));
+  border-radius: 999px;
+  color: var(--c2);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  vertical-align: 1px;
+}
 
 /* Total row style */
 .fin-table-wrap .tabulator-row.fin-total-row {
@@ -1121,6 +1161,14 @@ body {
 .fin-total-chip .fin-total-value { font-weight: 650; font-variant-numeric: tabular-nums; }
 .fin-total-chip .fin-total-value.positive { color: #2e8b4a; }
 .fin-total-chip .fin-total-value.negative { color: var(--danger); }
+.fin-total-chip.fin-total-provisional {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--c2) 45%, var(--line));
+  background: color-mix(in srgb, var(--c2) 8%, var(--surface));
+}
+.fin-total-chip.fin-total-provisional .fin-total-label { color: color-mix(in srgb, var(--c2) 70%, var(--muted)); }
+.fin-total-chip.fin-total-provisional .fin-total-value { color: var(--c2); }
+.fin-total-chip.fin-total-projected { background: var(--surface-2); border-style: solid; }
 .fin-total-chip .fin-total-actions { display: flex; gap: 4px; margin-left: 8px; }
 .fin-total-chip .fin-total-actions .btn-icon { width: 28px; height: 28px; color: var(--muted); }
 .fin-total-chip .fin-total-actions .btn-icon:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
@@ -1171,6 +1219,8 @@ body {
 .fin-row-actions .btn-icon svg { width: 15px; height: 15px; }
 .fin-row-actions .btn-icon:hover { color: var(--text); }
 .fin-row-actions [data-fin-act="del"]:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.fin-row-actions [data-fin-act="confirm"] { color: #50c878; }
+.fin-row-actions [data-fin-act="confirm"]:hover { color: #50c878; background: color-mix(in srgb, #50c878 12%, transparent); }
 
 /* botão tracejado (nova soma) */
 .btn-dashed {
@@ -1233,6 +1283,7 @@ body {
     gap: 8px;
     width: 100%;
   }
+  .fin-totals-main.has-provisions { grid-template-columns: repeat(2, 1fr); }
   .fin-total-main-chip {
     flex-direction: column;
     align-items: flex-start;

@@ -8,6 +8,16 @@
 - ✅ **Atualização automática**: enquanto o financeiro está aberto, a tela busca mudanças da outra pessoa a cada 8s (somente quando não há edição pendente).
 - ✅ **Excluir linha** também remove a referência dela das somas personalizadas, sem apagar as somas.
 
+### Finanças — Provisões
+- ✅ **Valor previsto**: cada linha pode ser marcada como provisão, guardando o melhor valor estimado. Na tabela, provisões aparecem com `≈` e o selo “previsto”.
+- ✅ **Totais separados**: `Entradas` e `Saídas` somam apenas valores confirmados; quando há provisões, aparecem os chips `A confirmar` (líquido previsto) e `Saldo previsto` (confirmado + provisões).
+- ✅ **Confirmação em um clique**: o botão ✓ transforma a provisão em lançamento confirmado, mantendo o valor editável.
+- ✅ **Visão anual**: provisões ficam de fora dos gráficos e indicadores, com aviso da quantidade e do valor excluído.
+- ✅ **Persistência e cópia**: a marca é preservada no SQLite (com migração automática), no sync incremental e ao copiar meses.
+
+### Organização do código
+- ✅ **Backend em `back/`**: store, autenticação, API e servidor HTTP agora vivem no pacote `back`. O `main.go` na raiz só embute o `web/` e inicia o servidor, então `go run .`, `go build .` e a imagem Docker continuam iguais.
+
 ### Armazenamento — SQLite
 - ✅ **Banco SQLite**: os dados saíram do `agenda.json` para `data/agenda.db` (arquivo único, modo WAL, transações e integridade referencial).
 - ✅ **Migração automática**: na primeira execução, se o banco estiver vazio e houver um `agenda.json`, tudo é importado (usuários, eventos, rotina marcada e consolidados financeiros). O JSON original é mantido como backup.

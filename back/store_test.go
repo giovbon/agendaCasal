@@ -1,6 +1,7 @@
-package main
+package back
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -55,7 +56,7 @@ func legacyData() Data {
 				YM:        "2026-12",
 				UpdatedAt: "2026-12-05T09:00:00-03:00",
 				Rows: []FinRow{
-					{ID: "r3", Date: "2026-12-05", Label: "Luz", Kind: "conta", Value: -120.5},
+					{ID: "r3", Date: "2026-12-05", Label: "Luz", Kind: "conta", Value: -120.5, Provisional: true},
 				},
 				Totals: []FinTotal{},
 			},
@@ -112,6 +113,9 @@ func TestImportLegacyJSON(t *testing.T) {
 	}
 	if len(nov.Totals[1].RowIDs) != 2 || nov.Totals[1].RowIDs[0] != "r1" || nov.Totals[1].RowIDs[1] != "r2" {
 		t.Errorf("ordem dos rowIds errada: %+v", nov.Totals[1])
+	}
+	if !months[0].Rows[0].Provisional {
+		t.Errorf("provisão não foi importada: %+v", months[0].Rows[0])
 	}
 
 	// Reabrir não deve reimportar nem duplicar nada.
@@ -330,6 +334,58 @@ func TestFinMonthCRUD(t *testing.T) {
 	}
 }
 
+// A marca de provisão precisa sobreviver ao CRUD, à cópia (save) e ao sync
+// incremental, inclusive quando o valor é confirmado depois.
+func TestFinProvisionalRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+
+	if _, err := s.CreateFinMonth(FinMonth{
+		YM: "2026-11",
+		Rows: []FinRow{
+			{ID: "r1", Date: "2026-11-01", Label: "Salário", Value: 5000},
+			{ID: "r2", Date: "2026-11-20", Label: "Luz (estimativa)", Value: -180, Provisional: true},
+		},
+	}); err != nil {
+		t.Fatalf("CreateFinMonth: %v", err)
+	}
+
+	got, ok := s.FinMonth("2026-11")
+	if !ok || len(got.Rows) != 2 {
+		t.Fatalf("FinMonth = %+v, %v", got, ok)
+	}
+	if got.Rows[0].Provisional {
+		t.Errorf("r1 não deveria ser provisão: %+v", got.Rows[0])
+	}
+	if !got.Rows[1].Provisional {
+		t.Errorf("r2 deveria ser provisão: %+v", got.Rows[1])
+	}
+
+	// Sync atualiza valor e confirma a provisão.
+	if _, err := s.ApplyFinChanges("2026-11", FinChanges{Rows: []FinRow{
+		{ID: "r2", Date: "2026-11-20", Label: "Luz", Value: -190, Provisional: false},
+	}}); err != nil {
+		t.Fatalf("ApplyFinChanges: %v", err)
+	}
+	got, _ = s.FinMonth("2026-11")
+	for _, r := range got.Rows {
+		if r.ID == "r2" && (r.Provisional || r.Value != -190) {
+			t.Errorf("provisão não foi confirmada: %+v", r)
+		}
+	}
+
+	// Save (usado pela cópia de mês) preserva a marca.
+	if _, err := s.SaveFinMonth(FinMonth{
+		YM:   "2026-11",
+		Rows: []FinRow{{ID: "r2", Date: "2026-11-20", Label: "Luz", Value: -190, Provisional: true}},
+	}); err != nil {
+		t.Fatalf("SaveFinMonth: %v", err)
+	}
+	got, _ = s.FinMonth("2026-11")
+	if len(got.Rows) != 1 || !got.Rows[0].Provisional {
+		t.Errorf("SaveFinMonth perdeu a provisão: %+v", got.Rows)
+	}
+}
+
 // Duas pessoas editando o mesmo mês ao mesmo tempo não podem apagar o que a
 // outra lançou: cada sync grava só os itens que mudaram.
 func TestApplyFinChangesKeepsParallelWork(t *testing.T) {
@@ -424,6 +480,54 @@ func TestApplyFinChangesKeepsParallelWork(t *testing.T) {
 	}
 	if _, ok := s.FinMonth("2027-02"); !ok {
 		t.Error("sync não criou o mês novo")
+	}
+}
+
+// Bancos criados antes da coluna existir precisam receber o ALTER TABLE sem
+// perder os lançamentos já gravados.
+func TestMigrateAddsProvisionalColumn(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, "agenda.db")))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	stmts := []string{
+		`CREATE TABLE fin_months (ym TEXT PRIMARY KEY, updated_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE fin_rows (
+			id    TEXT PRIMARY KEY,
+			ym    TEXT NOT NULL,
+			date  TEXT NOT NULL DEFAULT '',
+			label TEXT NOT NULL DEFAULT '',
+			kind  TEXT NOT NULL DEFAULT '',
+			value REAL NOT NULL DEFAULT 0
+		)`,
+		`INSERT INTO fin_months(ym, updated_at) VALUES('2026-11', '')`,
+		`INSERT INTO fin_rows(id, ym, date, label, kind, value)
+			VALUES('r1', '2026-11', '2026-11-01', 'Antigo', 'conta', -10)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			t.Fatalf("preparando banco antigo: %v", err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("fechando banco antigo: %v", err)
+	}
+
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	m, ok := s.FinMonth("2026-11")
+	if !ok || len(m.Rows) != 1 {
+		t.Fatalf("FinMonth = %+v, %v", m, ok)
+	}
+	if m.Rows[0].Provisional {
+		t.Errorf("linha antiga virou provisão: %+v", m.Rows[0])
+	}
+	if m.Rows[0].Value != -10 {
+		t.Errorf("valor da linha antiga mudou: %+v", m.Rows[0])
 	}
 }
 
