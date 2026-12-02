@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -17,10 +18,11 @@ import (
 // ---------- rate limiter simples (in-memory) ----------
 
 type rateLimiter struct {
-	mu       sync.Mutex
-	buckets  map[string]*tokenBucket
-	rate     int           // requisições permitidas por janela
-	window   time.Duration // janela de tempo
+	mu          sync.Mutex
+	buckets     map[string]*tokenBucket
+	rate        int           // requisições permitidas por janela
+	window      time.Duration // janela de tempo
+	lastCleanup time.Time
 }
 
 type tokenBucket struct {
@@ -41,6 +43,12 @@ func (rl *rateLimiter) allow(key string) bool {
 	defer rl.mu.Unlock()
 
 	now := time.Now()
+	// Limpeza preguiçosa: sem isso, cada IP que tentou login fica no mapa
+	// para sempre em processos de longa duração.
+	if rl.lastCleanup.IsZero() || now.Sub(rl.lastCleanup) >= rl.window {
+		rl.cleanupLocked(now)
+	}
+
 	b, ok := rl.buckets[key]
 	if !ok {
 		b = &tokenBucket{tokens: rl.rate, lastRefill: now}
@@ -68,22 +76,24 @@ func (rl *rateLimiter) allow(key string) bool {
 	return false
 }
 
-// limpeza periódica de buckets velhos (opcional, evita memory leak em long-running)
-func (rl *rateLimiter) cleanup() {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	now := time.Now()
+// cleanupLocked remove buckets ociosos. Deve ser chamado com rl.mu travado.
+func (rl *rateLimiter) cleanupLocked(now time.Time) {
 	for k, b := range rl.buckets {
 		if now.Sub(b.lastRefill) > rl.window*2 {
 			delete(rl.buckets, k)
 		}
 	}
+	rl.lastCleanup = now
 }
 
 type App struct {
-	store      *Store
-	auth       *Auth
+	store        *Store
+	auth         *Auth
 	loginLimiter *rateLimiter
+	// trustProxy só deve ser ligado quando o app está atrás de um proxy
+	// confiável (Cloudflare, nginx, Caddy). Caso contrário, qualquer cliente
+	// poderia forjar CF-Connecting-IP/X-Forwarded-For e burlar o rate limit.
+	trustProxy bool
 }
 
 type userDTO struct {
@@ -116,6 +126,7 @@ func (a *App) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/fin", a.handleFinCreate)
 	mux.HandleFunc("PUT /api/fin/{ym}", a.handleFinSave)
 	mux.HandleFunc("POST /api/fin/{ym}/sync", a.handleFinSync)
+	mux.HandleFunc("POST /api/fin/{ym}/copy", a.handleFinCopy)
 	mux.HandleFunc("DELETE /api/fin/{ym}", a.handleFinDelete)
 }
 
@@ -123,6 +134,7 @@ func (a *App) routes(mux *http.ServeMux) {
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -146,12 +158,19 @@ func (a *App) me(w http.ResponseWriter, r *http.Request) (User, bool) {
 }
 
 func (a *App) writeMe(w http.ResponseWriter, code int, u User) {
-	users := a.store.Users()
+	writeJSON(w, code, meResponse{
+		User:  userDTO{ID: u.ID, Name: u.Name, Username: u.Username, Color: u.Color},
+		Users: dtoUsers(a.store.Users()),
+	})
+}
+
+// dtoUsers converte usuários do banco para o formato exposto pela API.
+func dtoUsers(users []User) []userDTO {
 	dtos := make([]userDTO, 0, len(users))
 	for _, x := range users {
 		dtos = append(dtos, userDTO{ID: x.ID, Name: x.Name, Username: x.Username, Color: x.Color})
 	}
-	writeJSON(w, code, meResponse{User: userDTO{ID: u.ID, Name: u.Name, Username: u.Username, Color: u.Color}, Users: dtos})
+	return dtos
 }
 
 var (
@@ -180,10 +199,18 @@ func canEdit(me User, ev Event) bool {
 	return ev.Category == "casal" || ev.UserID == me.ID
 }
 
+// maxBodyBytes limita o corpo das requisições. Um mês inteiro de lançamentos
+// (usado por "copiar mês") pode passar de 64 KiB, então o limite é maior que o
+// necessário para eventos, mas ainda evita payloads abusivos.
+const maxBodyBytes = 1 << 20 // 1 MiB
+
 func decodeBody(r *http.Request, v any) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil {
 		return errors.New("não foi possível ler os dados")
+	}
+	if len(body) > maxBodyBytes {
+		return errors.New("dados muito grandes")
 	}
 	if err := json.Unmarshal(body, v); err != nil {
 		return errors.New("dados inválidos")
@@ -296,7 +323,7 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// Rate limit: 5 tentativas por minuto por IP
-	ip := getClientIP(r)
+	ip := getClientIP(r, a.trustProxy)
 	if a.loginLimiter != nil && !a.loginLimiter.allow("login:"+ip) {
 		writeErr(w, http.StatusTooManyRequests, "muitas tentativas de login, aguarde um minuto")
 		return
@@ -321,23 +348,42 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	a.writeMe(w, http.StatusOK, u)
 }
 
-// getClientIP extrai o IP real considerando proxy (Cloudflare)
-func getClientIP(r *http.Request) string {
-	// Cloudflare envia o IP real neste header
-	if cfIP := r.Header.Get("CF-Connecting-IP"); cfIP != "" {
-		return cfIP
+// getClientIP extrai o IP do cliente. Headers de proxy só são considerados
+// quando trustProxy está ligado; sem isso, um cliente qualquer poderia escolher
+// o próprio IP e escapar do limite de tentativas de login.
+func getClientIP(r *http.Request, trustProxy bool) string {
+	if trustProxy {
+		// Cloudflare envia o IP real neste header.
+		if ip := parseHeaderIP(r.Header.Get("CF-Connecting-IP")); ip != "" {
+			return ip
+		}
+		// X-Forwarded-For: procuramos da direita para a esquerda. O último item
+		// foi adicionado pelo proxy mais próximo e não pode ser forjado pelo
+		// cliente; o primeiro item pode ter vindo de um header falso.
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if ip := parseHeaderIP(parts[i]); ip != "" {
+					return ip
+				}
+			}
+		}
 	}
-	// Fallback para X-Forwarded-For (pega o primeiro)
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
 	}
-	// Fallback para RemoteAddr
-	ip := r.RemoteAddr
-	if idx := strings.LastIndex(ip, ":"); idx != -1 {
-		ip = ip[:idx]
+	return host
+}
+
+// parseHeaderIP normaliza um IP recebido por header. Valores inválidos viram
+// string vazia para não poluir o mapa do rate limiter.
+func parseHeaderIP(s string) string {
+	ip := net.ParseIP(strings.TrimSpace(s))
+	if ip == nil {
+		return ""
 	}
-	return ip
+	return ip.String()
 }
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -429,16 +475,11 @@ func (a *App) handleDay(w http.ResponseWriter, r *http.Request) {
 	if events == nil {
 		events = []Event{}
 	}
-	users := a.store.Users()
-	dtos := make([]userDTO, 0, len(users))
-	for _, u := range users {
-		dtos = append(dtos, userDTO{ID: u.ID, Name: u.Name, Username: u.Username, Color: u.Color})
-	}
 	writeJSON(w, http.StatusOK, dayResponse{
 		Date:       date,
 		Weekday:    weekdayPT(date),
 		Events:     events,
-		Users:      dtos,
+		Users:      dtoUsers(a.store.Users()),
 		CopiedFrom: copiedFrom,
 	})
 }
@@ -448,7 +489,7 @@ func (a *App) handleMonth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ym := r.URL.Query().Get("ym")
-	if !regexp.MustCompile(`^\d{4}-\d{2}$`).MatchString(ym) {
+	if !ymRe.MatchString(ym) {
 		writeErr(w, http.StatusBadRequest, "mês inválido")
 		return
 	}
@@ -670,32 +711,7 @@ func (a *App) handleFinCreate(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "mês de origem não encontrado")
 			return
 		}
-		idMap := map[string]string{}
-		for _, r := range src.Rows {
-			nid := newID()
-			idMap[r.ID] = nid
-			m.Rows = append(m.Rows, FinRow{
-				ID:          nid,
-				Date:        finDateForMonth(r.Date, in.YM, true),
-				Label:       r.Label,
-				Kind:        r.Kind,
-				Value:       r.Value,
-				Provisional: r.Provisional,
-			})
-		}
-		for _, t := range src.Totals {
-			newRowIDs := make([]string, 0, len(t.RowIDs))
-			for _, oldID := range t.RowIDs {
-				if nid, exists := idMap[oldID]; exists {
-					newRowIDs = append(newRowIDs, nid)
-				}
-			}
-			m.Totals = append(m.Totals, FinTotal{
-				ID:     newID(),
-				Label:  t.Label,
-				RowIDs: newRowIDs,
-			})
-		}
+		m = copiedFinMonth(src, in.YM)
 	}
 
 	created, err := a.store.CreateFinMonth(m)
@@ -704,6 +720,120 @@ func (a *App) handleFinCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
+}
+
+// copiedFinMonth monta um consolidado com os lançamentos de src, com ids novos
+// e datas deslocadas para ym. Não toca no banco: quem chama decide entre criar
+// ou substituir.
+func copiedFinMonth(src FinMonth, ym string) FinMonth {
+	idMap := make(map[string]string, len(src.Rows))
+	rows := make([]FinRow, 0, len(src.Rows))
+	for _, r := range src.Rows {
+		nid := newID()
+		idMap[r.ID] = nid
+		rows = append(rows, FinRow{
+			ID:          nid,
+			Date:        finDateForMonth(r.Date, ym, true),
+			Label:       r.Label,
+			Kind:        r.Kind,
+			Value:       r.Value,
+			Provisional: r.Provisional,
+		})
+	}
+	totals := make([]FinTotal, 0, len(src.Totals))
+	for _, t := range src.Totals {
+		rowIDs := make([]string, 0, len(t.RowIDs))
+		for _, oldID := range t.RowIDs {
+			if nid, ok := idMap[oldID]; ok {
+				rowIDs = append(rowIDs, nid)
+			}
+		}
+		totals = append(totals, FinTotal{ID: newID(), Label: t.Label, RowIDs: rowIDs})
+	}
+	return FinMonth{
+		YM:        ym,
+		Rows:      rows,
+		Totals:    totals,
+		UpdatedAt: time.Now().Format(time.RFC3339Nano),
+	}
+}
+
+// handleFinCopy substitui o mês de destino pelos lançamentos do mês de origem
+// em uma única transação. Diferente do PUT do mês inteiro, o cliente não
+// precisa baixar, remapear ids e reenviar tudo — o que abria espaço para uma
+// gravação concorrente se perder no meio.
+func (a *App) handleFinCopy(w http.ResponseWriter, r *http.Request) {
+	if _, ok := a.me(w, r); !ok {
+		return
+	}
+	ym := r.PathValue("ym")
+	if !ymRe.MatchString(ym) {
+		writeErr(w, http.StatusBadRequest, "mês inválido")
+		return
+	}
+
+	var in struct {
+		From string `json:"from"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	from := strings.TrimSpace(in.From)
+	if !ymRe.MatchString(from) {
+		writeErr(w, http.StatusBadRequest, "mês de origem inválido")
+		return
+	}
+	if from == ym {
+		writeErr(w, http.StatusBadRequest, "escolha um mês de origem diferente")
+		return
+	}
+
+	src, ok := a.store.FinMonth(from)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "mês de origem não encontrado")
+		return
+	}
+
+	saved, err := a.store.SaveFinMonth(copiedFinMonth(src, ym))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+// normalizeFinRow valida e normaliza um lançamento vindo do cliente.
+func normalizeFinRow(ym string, fr FinRow) FinRow {
+	id := strings.TrimSpace(fr.ID)
+	if id == "" {
+		id = newID()
+	}
+	val := fr.Value
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		val = 0
+	}
+	return FinRow{
+		ID:          id,
+		Date:        finDateForMonth(strings.TrimSpace(fr.Date), ym, false),
+		Label:       strings.TrimSpace(fr.Label),
+		Kind:        strings.TrimSpace(fr.Kind),
+		Value:       val,
+		Provisional: fr.Provisional,
+	}
+}
+
+// normalizeFinTotal valida e normaliza uma soma personalizada.
+func normalizeFinTotal(ft FinTotal) FinTotal {
+	id := strings.TrimSpace(ft.ID)
+	if id == "" {
+		id = newID()
+	}
+	return FinTotal{
+		ID:     id,
+		Label:  strings.TrimSpace(ft.Label),
+		RowIDs: cleanIDs(ft.RowIDs),
+	}
 }
 
 func (a *App) handleFinSave(w http.ResponseWriter, r *http.Request) {
@@ -728,47 +858,22 @@ func (a *App) handleFinSave(w http.ResponseWriter, r *http.Request) {
 	rows := make([]FinRow, 0, len(in.Rows))
 	validIDs := map[string]bool{}
 	for _, fr := range in.Rows {
-		id := strings.TrimSpace(fr.ID)
-		if id == "" {
-			id = newID()
-		}
-		validIDs[id] = true
-		date := finDateForMonth(strings.TrimSpace(fr.Date), ym, false)
-		label := strings.TrimSpace(fr.Label)
-		kind := strings.TrimSpace(fr.Kind)
-		val := fr.Value
-		if math.IsNaN(val) || math.IsInf(val, 0) {
-			val = 0
-		}
-		rows = append(rows, FinRow{
-			ID:          id,
-			Date:        date,
-			Label:       label,
-			Kind:        kind,
-			Value:       val,
-			Provisional: fr.Provisional,
-		})
+		row := normalizeFinRow(ym, fr)
+		validIDs[row.ID] = true
+		rows = append(rows, row)
 	}
 
 	totals := make([]FinTotal, 0, len(in.Totals))
 	for _, ft := range in.Totals {
-		id := strings.TrimSpace(ft.ID)
-		if id == "" {
-			id = newID()
-		}
-		label := strings.TrimSpace(ft.Label)
-		rowIDs := make([]string, 0, len(ft.RowIDs))
-		for _, rid := range ft.RowIDs {
-			rid = strings.TrimSpace(rid)
+		total := normalizeFinTotal(ft)
+		rowIDs := make([]string, 0, len(total.RowIDs))
+		for _, rid := range total.RowIDs {
 			if validIDs[rid] {
 				rowIDs = append(rowIDs, rid)
 			}
 		}
-		totals = append(totals, FinTotal{
-			ID:     id,
-			Label:  label,
-			RowIDs: rowIDs,
-		})
+		total.RowIDs = rowIDs
+		totals = append(totals, total)
 	}
 
 	m := FinMonth{
@@ -822,35 +927,12 @@ func (a *App) handleFinSync(w http.ResponseWriter, r *http.Request) {
 
 	rows := make([]FinRow, 0, len(in.Rows))
 	for _, fr := range in.Rows {
-		id := strings.TrimSpace(fr.ID)
-		if id == "" {
-			id = newID()
-		}
-		val := fr.Value
-		if math.IsNaN(val) || math.IsInf(val, 0) {
-			val = 0
-		}
-		rows = append(rows, FinRow{
-			ID:          id,
-			Date:        finDateForMonth(strings.TrimSpace(fr.Date), ym, false),
-			Label:       strings.TrimSpace(fr.Label),
-			Kind:        strings.TrimSpace(fr.Kind),
-			Value:       val,
-			Provisional: fr.Provisional,
-		})
+		rows = append(rows, normalizeFinRow(ym, fr))
 	}
 
 	totals := make([]FinTotal, 0, len(in.Totals))
 	for _, ft := range in.Totals {
-		id := strings.TrimSpace(ft.ID)
-		if id == "" {
-			id = newID()
-		}
-		totals = append(totals, FinTotal{
-			ID:     id,
-			Label:  strings.TrimSpace(ft.Label),
-			RowIDs: cleanIDs(ft.RowIDs),
-		})
+		totals = append(totals, normalizeFinTotal(ft))
 	}
 
 	saved, err := a.store.ApplyFinChanges(ym, FinChanges{

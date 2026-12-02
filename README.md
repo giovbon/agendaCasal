@@ -29,6 +29,12 @@ Variáveis de ambiente:
 |------------|----------|------------------------------------|
 | `PORT`     | `8080`   | porta HTTP                         |
 | `DATA_DIR` | `data`   | pasta onde ficam os dados          |
+| `TRUST_PROXY` | desligado | confia em `CF-Connecting-IP`/`X-Forwarded-For` para o rate limit de login |
+
+Ligue `TRUST_PROXY=1` **somente** quando o app estiver atrás de um proxy confiável
+(Cloudflare, nginx, Caddy, Traefik). Sem um proxy na frente, qualquer cliente pode
+forjar esses headers; nesse caso o app usa o IP da conexão, que é o comportamento
+seguro.
 
 O servidor escuta em `0.0.0.0`, então dá para abrir no celular pelo IP do computador
 na mesma rede (ex.: `http://192.168.0.10:8080`).

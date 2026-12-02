@@ -66,20 +66,31 @@ class ApiError extends Error {
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    credentials: 'same-origin',
-    method: opts.method || (opts.body ? 'POST' : 'GET'),
-    headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
-  let data = null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), opts.timeout || 20000) : null;
   try {
-    data = await res.json();
-  } catch (_) {
-    /* resposta sem corpo */
+    const res = await fetch(path, {
+      credentials: 'same-origin',
+      method: opts.method || (opts.body ? 'POST' : 'GET'),
+      headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: controller ? controller.signal : undefined,
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      /* resposta sem corpo */
+    }
+    if (!res.ok) throw new ApiError((data && data.error) || 'Erro inesperado', res.status);
+    return data;
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new ApiError('Tempo esgotado. Tente novamente.', 0);
+    if (err instanceof TypeError) throw new ApiError('Sem conexão com o servidor.', 0);
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  if (!res.ok) throw new ApiError((data && data.error) || 'Erro inesperado', res.status);
-  return data;
 }
 
 let toastTimer = null;
@@ -102,6 +113,10 @@ const state = {
   events: [],
 };
 
+// Cada navegação de dia recebe uma sequência. Respostas antigas são descartadas
+// para não sobrescrever o dia que o usuário está vendo agora.
+let dayLoadSeq = 0;
+
 /* ============================================================
    inicialização / autenticação
    ============================================================ */
@@ -109,12 +124,13 @@ const state = {
 async function init() {
   bindGlobal();
   try {
-    const me = await api('/api/me');
+    const me = await api('/api/me', { timeout: 8000 });
     enterApp(me);
   } catch (err) {
+    if (err.status !== 401) toast(err.message || 'Sem conexão com o servidor.');
     const st = await fetch('/api/status')
       .then((r) => r.json())
-      .catch(() => ({ setupRequired: true, names: [] }));
+      .catch(() => ({ setupRequired: false, names: [] }));
     showAuth(st);
   }
 }
@@ -150,9 +166,11 @@ function enterApp(me) {
 
 async function loadDay(date, opts = {}) {
   state.date = date;
+  const seq = ++dayLoadSeq;
   if (location.hash !== '#/' + date) history.replaceState(null, '', '#/' + date);
   try {
     const data = await api('/api/day?date=' + encodeURIComponent(date));
+    if (seq !== dayLoadSeq) return; // uma navegação mais nova já está no ar
     state.events = data.events || [];
     state.users = data.users || state.users;
     render();
@@ -160,6 +178,7 @@ async function loadDay(date, opts = {}) {
       toast(`Rotina de ${fmtShort(data.copiedFrom)} copiada para este dia`);
     }
   } catch (err) {
+    if (seq !== dayLoadSeq) return;
     if (err.status === 401) {
       const st = await fetch('/api/status').then((r) => r.json()).catch(() => ({ setupRequired: false, names: [] }));
       return showAuth(st);
@@ -242,10 +261,10 @@ function barHTML(ev, color, gapMin) {
   const width = Math.max((e - s) / 1440 * 100, 0.35);
   const outside = gapMin >= 6 ? `<span class="bar-outside">${esc(ev.name)}</span>` : '';
   const dur = fmtDuration(ev.start, ev.end);
-  const title = dur ? `${esc(ev.name)} · ${ev.start}–${ev.end} (${dur})` : `${esc(ev.name)} · ${ev.start}–${ev.end}`;
-  return `<button type="button" class="bar c${color}" data-id="${ev.id}" data-gap="${Math.round(gapMin)}" style="left:${left.toFixed(4)}%;width:${width.toFixed(4)}%" title="${title}">
+  const title = dur ? `${esc(ev.name)} · ${esc(ev.start)}–${esc(ev.end)} (${dur})` : `${esc(ev.name)} · ${esc(ev.start)}–${esc(ev.end)}`;
+  return `<button type="button" class="bar c${color}" data-id="${esc(ev.id)}" data-gap="${Math.round(gapMin)}" style="left:${left.toFixed(4)}%;width:${width.toFixed(4)}%" title="${title}">
     <span class="bar-name">${esc(ev.name)}</span>
-    <span class="bar-time">${ev.start}–${ev.end}</span>${outside}
+    <span class="bar-time">${esc(ev.start)}–${esc(ev.end)}</span>${outside}
   </button>`;
 }
 
@@ -616,9 +635,11 @@ function openEventModal(ev, preset = {}) {
 
 function openCalendar() {
   let ym = state.date.slice(0, 7);
+  let drawSeq = 0;
   const { modal, close } = openModal('', 'cal-modal');
 
   const draw = async () => {
+    const seq = ++drawSeq;
     let counts = {};
     try {
       const r = await api('/api/month?ym=' + encodeURIComponent(ym));
@@ -626,6 +647,7 @@ function openCalendar() {
     } catch (_) {
       /* segue sem pontos */
     }
+    if (seq !== drawSeq) return; // o usuário já trocou de mês
 
     const [y, m] = ym.split('-').map(Number);
     const first = new Date(y, m - 1, 1);
@@ -811,9 +833,14 @@ function bindGlobal() {
   $('#btn-fin').addEventListener('click', () => openFinModal());
   $('#btn-settings').addEventListener('click', openAccount);
   $('#btn-logout').addEventListener('click', async () => {
-    await api('/api/logout', { method: 'POST' });
-    location.hash = '';
-    location.reload();
+    try {
+      await api('/api/logout', { method: 'POST' });
+    } catch (_) {
+      /* o cookie pode já ter expirado; recarrega de qualquer forma */
+    } finally {
+      location.hash = '';
+      location.reload();
+    }
   });
 
   /* gantt */
@@ -899,6 +926,7 @@ let finSaveAgain = false;
 // descartar respostas que começaram antes de um save e poderiam reverter a tela.
 let finSaveSeq = 0;
 let finPollTimer = null;
+let finPolling = false;
 let finGeneration = 0;
 const FIN_SAVE_DELAY = 450;
 const FIN_POLL_INTERVAL = 8000;
@@ -959,6 +987,30 @@ function shiftFinDate(dateStr, ym) {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(dateStr || '') ? Number(dateStr.slice(8, 10)) : 1;
   const last = Number(max.slice(8, 10));
   return `${ym}-${pad(Math.min(Math.max(day, 1), last))}`;
+}
+
+// Monta uma cópia local de um mês, com ids novos e datas deslocadas. Só é usada
+// como fallback quando o endpoint atômico não está disponível.
+function buildFinMonthCopy(src, targetYM) {
+  const idMap = new Map();
+  const rows = (src.rows || []).map((r) => {
+    const id = newID();
+    idMap.set(r.id, id);
+    return {
+      id,
+      date: shiftFinDate(r.date, targetYM),
+      label: r.label,
+      kind: r.kind,
+      value: Number(r.value) || 0,
+      provisional: !!r.provisional,
+    };
+  });
+  const totals = (src.totals || []).map((t) => ({
+    id: newID(),
+    label: t.label,
+    rowIds: (t.rowIds || []).map((id) => idMap.get(id)).filter(Boolean),
+  }));
+  return { rows, totals };
 }
 
 // editor de data inline: um clique na célula abre o seletor nativo
@@ -1080,9 +1132,12 @@ async function openFinModal(ym = null) {
   finUpdatedAt = '';
   cancelFinTimers();
 
+  let disposed = false;
   const { modal } = openModal($('#fin-modal-template').innerHTML, 'fin-modal', {
     overlayClass: 'fin-overlay',
     onClose: () => {
+      disposed = true;
+      finGeneration++; // invalida cargas/salvamentos que ainda estão no ar
       document.removeEventListener('keydown', onFinKeydown);
       cancelFinTimers();
       if (finTable) {
@@ -1090,8 +1145,6 @@ async function openFinModal(ym = null) {
         finTable = null;
       }
       finDirty = false;
-      finSaving = false;
-      finSaveAgain = false;
     },
     beforeClose: () => !finDirty || confirm('Há alterações não salvas neste mês. Descartar?'),
   });
@@ -1161,6 +1214,9 @@ async function openFinModal(ym = null) {
 
   // carrega dados do mês
   await loadFinData(finCurrentYM);
+  // O modal pode ter sido fechado durante a carga: nesse caso não deixa um
+  // intervalo de polling órfão rodando para sempre.
+  if (disposed) return;
   finPollTimer = setInterval(pollFinMonth, FIN_POLL_INTERVAL);
 
   // --- Eventos da toolbar ---
@@ -1202,7 +1258,7 @@ function onFinKeydown(e) {
     markFinDirty();
     updateFinTotals();
     if (!finIgnoreEdits) saveFinMonth(); // Auto-save
-  });
+  }).catch((err) => toast(err.message || 'Não foi possível excluir as linhas'));
 }
 
 function kindFormatter(cell) {
@@ -1285,7 +1341,7 @@ function onFinRowAction(e, cell) {
       markFinDirty();
       updateFinTotals();
       if (!finIgnoreEdits) saveFinMonth(); // Auto-save
-    });
+    }).catch((err) => toast(err.message || 'Não foi possível excluir a linha'));
   }
 }
 
@@ -1300,7 +1356,7 @@ async function navigateFinMonth(dir) {
 }
 
 async function loadFinData(ym) {
-  finGeneration++;
+  const gen = ++finGeneration;
   finCurrentYM = ym;
   const sub = $('#fin-modal-sub');
   if (sub) sub.textContent = capitalize(fmtYM(ym));
@@ -1309,8 +1365,10 @@ async function loadFinData(ym) {
 
   try {
     const m = await api('/api/fin/' + encodeURIComponent(ym));
+    if (gen !== finGeneration || ym !== finCurrentYM) return;
     applyFinData(m);
   } catch (err) {
+    if (gen !== finGeneration || ym !== finCurrentYM) return;
     if (err.status !== 404) {
       toast(err.message);
       return;
@@ -1359,12 +1417,15 @@ function cancelFinTimers() {
 
 // Busca mudanças feitas pela outra pessoa sem atrapalhar quem está editando.
 async function pollFinMonth() {
-  if (!finTable || !finCurrentYM || finDirty || finSaving || finSaveTimer) return;
+  if (finPolling || !finTable || !finCurrentYM || finDirty || finSaving || finSaveTimer) return;
   if (typeof finTable.getEditedCells === 'function' && finTable.getEditedCells().length) return;
   const ym = finCurrentYM;
   const seq = finSaveSeq;
+  const gen = finGeneration;
+  finPolling = true;
   try {
     const m = await api('/api/fin/' + encodeURIComponent(ym));
+    if (gen !== finGeneration || !finTable) return;
     if (ym !== finCurrentYM || finDirty || finSaving) return;
     // Se uma gravação aconteceu enquanto este GET estava no ar, a resposta pode
     // ser anterior à confirmação e reverter o saldo na tela. Descarta.
@@ -1374,6 +1435,8 @@ async function pollFinMonth() {
     toast('Finanças atualizadas com as mudanças da outra pessoa');
   } catch (_) {
     /* tenta de novo no próximo ciclo */
+  } finally {
+    finPolling = false;
   }
 }
 
@@ -1768,22 +1831,24 @@ async function copyFinMonth() {
       cancelFinSave();
       await waitForFinSave();
       const targetYM = finCurrentYM;
-      const src = await api('/api/fin/' + encodeURIComponent(from));
-      const idMap = new Map();
-      const rows = (src.rows || []).map(r => {
-        const id = newID();
-        idMap.set(r.id, id);
-        return { id, date: shiftFinDate(r.date, targetYM), label: r.label, kind: r.kind, value: Number(r.value) || 0, provisional: !!r.provisional };
-      });
-      const totals = (src.totals || []).map(t => ({
-        id: newID(),
-        label: t.label,
-        rowIds: (t.rowIds || []).map(id => idMap.get(id)).filter(Boolean),
-      }));
-      await api('/api/fin/' + encodeURIComponent(targetYM), {
-        method: 'PUT',
-        body: { rows, totals },
-      });
+      try {
+        // O servidor copia em uma única transação: não há janela em que o mês
+        // fique vazio, nem risco de perder um save concorrente no reenvio.
+        await api('/api/fin/' + encodeURIComponent(targetYM) + '/copy', {
+          method: 'POST',
+          body: { from },
+        });
+      } catch (err) {
+        // Servidor antigo (sem o endpoint) ou proxy que não repassa a rota:
+        // mantém o caminho anterior como fallback.
+        if (!(err instanceof ApiError) || (err.status !== 404 && err.status !== 405)) throw err;
+        const src = await api('/api/fin/' + encodeURIComponent(from));
+        const copy = buildFinMonthCopy(src, targetYM);
+        await api('/api/fin/' + encodeURIComponent(targetYM), {
+          method: 'PUT',
+          body: copy,
+        });
+      }
       close();
       await loadFinData(targetYM);
       toast('Lançamentos copiados');
@@ -2297,6 +2362,9 @@ function finYearOptions(selected) {
 
 async function openFinYearModal(ym = null) {
   await loadFinMonths();
+  // Evita empilhar duas visões anuais se o botão for clicado duas vezes
+  // enquanto a lista de meses ainda está carregando.
+  if (document.querySelector('.modal.year-modal')) return;
 
   const initial = Number(String(ym || finCurrentYM || ymNow()).slice(0, 4));
   let year = Number.isFinite(initial) && initial > 0 ? initial : new Date().getFullYear();
@@ -2368,6 +2436,11 @@ async function openFinYearModal(ym = null) {
 /* ---------- utilidades ---------- */
 
 function newID() {
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    const b = new Uint8Array(8);
+    globalThis.crypto.getRandomValues(b);
+    return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  }
   return Math.random().toString(36).slice(2, 10);
 }
 

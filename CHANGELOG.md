@@ -2,6 +2,20 @@
 
 ## Não lançado
 
+### Estabilidade e manutenção
+- ✅ **Rate limit de login sem confiança cega em headers**: `CF-Connecting-IP`/`X-Forwarded-For` só são usados com `TRUST_PROXY=1`; no X-Forwarded-For vale o último item (o que o proxy acrescentou), e headers inválidos caem no IP da conexão. Documentado no README.
+- ✅ **Assets ausentes dão 404**: arquivo com extensão que não existe e rota `/api/*` desconhecida não devolvem mais o `index.html` com status 200.
+- ✅ **Banco restrito ao dono**: o SQLite é criado com permissão `0600` (antes herdava o umask, normalmente `0644`).
+- ✅ **Copiar mês atômico**: novo `POST /api/fin/{ym}/copy` substitui o destino em uma transação no servidor, sem baixar e reenviar o mês inteiro. `POST /api/fin` com `copyFrom` usa o mesmo helper.
+- ✅ **Troca rápida de dia**: respostas atrasadas de uma navegação antiga são descartadas, evitando que o dia anterior sobrescreva o dia atual.
+- ✅ **Troca rápida de mês no financeiro**: cargas antigas e polling atrasado não aplicam mais dados de outro mês; fechar o modal durante a carga não deixa um intervalo de polling órfão.
+- ✅ **Chamadas HTTP com timeout**: requisições travadas falham com mensagem clara em vez de deixar a tela presa; erros de rede também são traduzidos.
+- ✅ **Corpo de requisição maior para finanças**: o limite subiu de 64 KiB para 1 MiB, suficiente para copiar um mês com muitos lançamentos, com erro explícito acima disso.
+- ✅ **Rate limiter sem vazamento**: buckets de IP antigos são removidos periodicamente.
+- ✅ **Encerramento limpo**: timeouts de leitura/escrita no servidor, shutdown gracioso em SIGINT/SIGTERM e fechamento do SQLite.
+- ✅ **Normalização de finanças centralizada**: validação de linhas e somas extraída para helpers usados por `save` e `sync`; `gofmt` aplicado.
+- ✅ **Testes**: novo teste de corrida na troca de dia e testes de limite de corpo e limpeza do rate limiter.
+
 ### Finanças — uso simultâneo
 - ✅ **Corrigido: lançamentos e somas que sumiam**. O auto-save enviava o mês inteiro e o servidor substituía tudo; quem salvava por último apagava o que a outra pessoa tinha lançado. Agora o cliente envia só o que mudou (`POST /api/fin/{ym}/sync`) e o servidor grava item por item, sem tocar no restante do mês.
 - ✅ **Auto-save serializado**: as alterações são agrupadas (debounce) e só um envio fica em andamento por vez, evitando que respostas fora de ordem restaurem dados antigos.

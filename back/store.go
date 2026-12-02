@@ -165,6 +165,11 @@ func NewStore(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// O SQLite cria o arquivo com o umask do processo (normalmente 0644).
+	// Como aqui ficam dados financeiros, restringe a leitura ao dono.
+	if err := os.Chmod(abs, 0o600); err != nil {
+		log.Printf("aviso: não foi possível restringir a permissão de %s: %v", abs, err)
+	}
 
 	s := &Store{db: db}
 	if err := s.setup(dir); err != nil {
@@ -172,6 +177,11 @@ func NewStore(dir string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// Close fecha o banco, permitindo um encerramento limpo do processo.
+func (s *Store) Close() error {
+	return s.db.Close()
 }
 
 func (s *Store) setup(dir string) error {

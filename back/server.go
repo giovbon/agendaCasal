@@ -3,13 +3,16 @@
 package back
 
 import (
+	"context"
 	"io/fs"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -18,6 +21,15 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// envBool lê uma flag booleana de ambiente (1/true/yes/on).
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 // Run inicia o servidor HTTP com as rotas da API e os arquivos estáticos
@@ -39,6 +51,10 @@ func Run(webFS fs.FS) {
 		store:        st,
 		auth:         auth,
 		loginLimiter: newRateLimiter(5, time.Minute), // 5 req/min por IP
+		trustProxy:   envBool("TRUST_PROXY"),
+	}
+	if app.trustProxy {
+		log.Printf("TRUST_PROXY ligado: CF-Connecting-IP/X-Forwarded-For serão usados no rate limit")
 	}
 	mux := http.NewServeMux()
 	app.routes(mux)
@@ -59,9 +75,28 @@ func Run(webFS fs.FS) {
 		Addr:              ":" + port,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		log.Printf("encerrando o servidor...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("erro ao encerrar: %v", err)
+		}
+	}()
+
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		log.Printf("erro ao fechar o banco: %v", err)
 	}
 }
 
@@ -72,12 +107,31 @@ func staticHandler(fsys http.FileSystem) http.Handler {
 		if p == "" || p == "." {
 			p = "index.html"
 		}
-		if f, err := fsys.Open(p); err != nil {
-			r = r.Clone(r.Context())
-			r.URL.Path = "/index.html"
-		} else {
+		if f, err := fsys.Open(p); err == nil {
 			_ = f.Close()
+			w.Header().Set("Cache-Control", "no-cache")
+			fileServer.ServeHTTP(w, r)
+			return
 		}
+
+		// Rota de API desconhecida deve continuar sendo erro, não HTML.
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("{\"error\":\"rota não encontrada\"}\n"))
+			return
+		}
+
+		// Assets com extensão inexistentes dão 404. Só navegação (caminho sem
+		// extensão) cai no index, para não esconder um JS/CSS renomeado.
+		if strings.Contains(path.Base(p), ".") {
+			http.NotFound(w, r)
+			return
+		}
+
+		r = r.Clone(r.Context())
+		r.URL.Path = "/index.html"
 		w.Header().Set("Cache-Control", "no-cache")
 		fileServer.ServeHTTP(w, r)
 	})
