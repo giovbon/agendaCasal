@@ -36,7 +36,7 @@ func envBool(key string) bool {
 // embutidos no binário. `webFS` deve conter a pasta `web` na raiz.
 func Run(webFS fs.FS) {
 	dataDir := envOr("DATA_DIR", "data")
-	port := envOr("PORT", "8080")
+	port := envOr("PORT", "18080")
 
 	st, err := NewStore(dataDir)
 	if err != nil {

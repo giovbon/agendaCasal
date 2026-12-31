@@ -25,9 +25,9 @@ COPY --from=builder /app/agenda /app/agenda
 # Garante pasta de dados
 RUN mkdir -p /app/data
 
-EXPOSE 8080
+EXPOSE 18080
 
-ENV PORT=8080 \
+ENV PORT=18080 \
     DATA_DIR=/app/data
 
 VOLUME ["/app/data"]

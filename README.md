@@ -13,7 +13,7 @@ duas contas (uma para cada pessoa) e eventos individuais ou do casal.
 go run .
 ```
 
-Acesse <http://localhost:8080>. Na primeira vez o app pede para criar as duas contas
+Acesse <http://localhost:18080>. Na primeira vez o app pede para criar as duas contas
 da casa (nome, usuário e senha de cada pessoa).
 
 Para gerar um binário único (frontend embutido):
@@ -27,7 +27,7 @@ Variáveis de ambiente:
 
 | Variável   | Padrão   | Descrição                          |
 |------------|----------|------------------------------------|
-| `PORT`     | `8080`   | porta HTTP                         |
+| `PORT`     | `18080`   | porta HTTP                         |
 | `DATA_DIR` | `data`   | pasta onde ficam os dados          |
 | `TRUST_PROXY` | desligado | confia em `CF-Connecting-IP`/`X-Forwarded-For` para o rate limit de login |
 
@@ -37,7 +37,7 @@ forjar esses headers; nesse caso o app usa o IP da conexão, que é o comportame
 seguro.
 
 O servidor escuta em `0.0.0.0`, então dá para abrir no celular pelo IP do computador
-na mesma rede (ex.: `http://192.168.0.10:8080`).
+na mesma rede (ex.: `http://192.168.0.10:18080`).
 
 ## Como funciona
 

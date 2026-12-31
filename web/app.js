@@ -1070,14 +1070,22 @@ function ymNow() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
 }
 
+// Meses exibidos no seletor além dos que já existem no banco.
+const FIN_MONTH_WINDOW = 120; // 10 anos para trás e para frente
+
+function shiftYM(ym, delta) {
+  const d = parseYM(ym);
+  return `${d.getFullYear() + Math.floor((d.getMonth() + delta) / 12)}-${pad(((d.getMonth() + delta) % 12 + 12) % 12 + 1)}`;
+}
+
 function monthOptions(selected) {
   const now = new Date();
   const months = new Set();
-  for (let i = 0; i < 24; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+  for (let i = -FIN_MONTH_WINDOW; i <= FIN_MONTH_WINDOW; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
     months.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
   }
-  // inclui meses já criados (passados, futuros ou fora da janela de 24 meses)
+  // inclui meses já criados (passados, futuros ou fora da janela)
   finMonthsCache.forEach(m => { if (m && m.ym) months.add(m.ym); });
   if (selected) months.add(selected);
   return Array.from(months)
@@ -1346,13 +1354,11 @@ function onFinRowAction(e, cell) {
 }
 
 async function navigateFinMonth(dir) {
-  const months = finMonthsCache.map(m => m.ym).sort((a, b) => b.localeCompare(a));
-  if (!months.length) return;
-  const idx = months.indexOf(finCurrentYM);
-  const nextIdx = idx < 0 ? 0 : (idx + dir + months.length) % months.length;
-  if (months[nextIdx] === finCurrentYM) return;
+  if (!finCurrentYM) return;
+  const next = shiftYM(finCurrentYM, dir);
+  if (next === finCurrentYM) return;
   if (!confirmDiscardFin()) return;
-  await loadFinData(months[nextIdx]);
+  await loadFinData(next);
 }
 
 async function loadFinData(ym) {
